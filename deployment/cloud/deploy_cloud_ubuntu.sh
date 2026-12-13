@@ -33,12 +33,19 @@ if [[ "$(swapon --show --bytes --noheadings | awk '{s+=$3} END {print s+0}')" -l
     fi
 fi
 
-echo "[1/7] Installing system packages (PostgreSQL, Redis, Python3, Git, Build tools)..."
-if ! command -v psql >/dev/null 2>&1 || ! command -v redis-server >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+echo "[1/7] Installing system packages (PostgreSQL, Redis, FFmpeg, Python3, Git, Build tools)..."
+if ! command -v psql >/dev/null 2>&1 || ! command -v redis-server >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1; then
     apt-get update -y
-    apt-get install -y curl ca-certificates git build-essential tar gzip unzip jq \
+    apt-get install -y curl ca-certificates git build-essential tar gzip unzip jq ffmpeg \
         postgresql postgresql-contrib redis-server python3 python3-venv python3-pip
 fi
+
+# Enable Google TCP BBR congestion control for faster international video streaming
+cat > /etc/sysctl.d/99-flow-bbr.conf <<EOF
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+EOF
+sysctl --system >/dev/null 2>&1 || true
 
 systemctl enable --now postgresql redis-server
 
@@ -121,7 +128,7 @@ echo "[4/7] Setting up Flow Cloud Hub Python environment & 24h Video Cache..."
 if [[ ! -x "$ADAPTER_DIR/.venv/bin/python" ]]; then
     python3 -m venv "$ADAPTER_DIR/.venv"
     "$ADAPTER_DIR/.venv/bin/pip" install --upgrade pip
-    "$ADAPTER_DIR/.venv/bin/pip" install Flask waitress requests psycopg[binary] tomli Pillow
+    "$ADAPTER_DIR/.venv/bin/pip" install Flask waitress requests psycopg[binary] tomli Pillow numpy
 fi
 echo "$ADAPTER_DIR" > "$("$ADAPTER_DIR/.venv/bin/python" -c 'import site; print(site.getsitepackages()[0])')/flow_cloud.pth"
 
@@ -172,7 +179,7 @@ mkdir -p /var/lib/sub2api/data
 cat > /etc/sub2api/app.env <<EOF
 AUTO_SETUP=true
 DATA_DIR=/var/lib/sub2api/data
-SERVER_HOST=0.0.0.0
+SERVER_HOST=127.0.0.1
 SERVER_PORT=18080
 SERVER_MODE=release
 DATABASE_HOST=127.0.0.1
@@ -273,18 +280,34 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 
-# Open UFW ports if UFW is active
+cat > /etc/systemd/system/flow-test-console.service <<EOF
+[Unit]
+Description=Flow Web Test Console (Cloud Gateway Edition)
+After=network.target flow-cloud-hub.service sub2api.service
+
+[Service]
+Type=simple
+WorkingDirectory=${ADAPTER_DIR}
+Environment=FLOW_TEST_CONSOLE_CONFIG=/etc/flow-hub/test-console.json
+ExecStart=${ADAPTER_DIR}/.venv/bin/python -m flow_adapter.test_console
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Open UFW ports if UFW is active (Sub2API :18080 stays bound strictly to 127.0.0.1)
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
     ufw allow 63238/tcp || true
     ufw allow 80/tcp || true
     ufw allow 443/tcp || true
     ufw allow 443/udp || true
-    ufw allow 18080/tcp || true
     ufw allow 7000/tcp || true
 fi
 
 systemctl daemon-reload
-systemctl enable --now frps.service sub2api.service flow-cloud-hub.service
+systemctl enable --now frps.service sub2api.service flow-cloud-hub.service flow-test-console.service
 
 # Install & configure Caddy 2.x for simultaneous HTTP (:80) and Let's Encrypt shortlived IP HTTPS (:443)
 PUBLIC_IP="$(curl -4 -fsS https://ifconfig.me || hostname -I | awk '{print $1}')"

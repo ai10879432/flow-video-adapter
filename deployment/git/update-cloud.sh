@@ -15,6 +15,10 @@ NEW_HEAD="$(git rev-parse HEAD)"
 if [[ "$OLD_HEAD" != "$NEW_HEAD" ]]; then
   echo "Updated ${OLD_HEAD:0:8} -> ${NEW_HEAD:0:8}:"
   git log --oneline "${OLD_HEAD}..${NEW_HEAD}"
+  if git diff --name-only "$OLD_HEAD" "$NEW_HEAD" | grep -qE '^(deployment/cloud/patch_sub2api_cloud\.py|patches/sub2api)'; then
+    echo "=== Detected Sub2API patch updates; rebuilding Sub2API ==="
+    bash "$ROOT/deployment/cloud/rebuild_sub2api_cloud.sh"
+  fi
 else
   echo "Already up to date (${NEW_HEAD:0:8})."
 fi

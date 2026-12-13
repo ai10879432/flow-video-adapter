@@ -1,0 +1,74 @@
+# =====================================================================
+# Production Caddyfile Template for Flow Cloud Hub + Sub2API Gateway
+# Place at /etc/caddy/Caddyfile on the Cloud Server.
+# Generate Basic Auth hash via: caddy hash-password --plaintext 'YOUR_PASSWORD'
+# =====================================================================
+{
+	auto_https disable_redirects
+	default_sni 567531.xyz
+}
+
+(flow_routes) {
+	@root_exact path /
+	redir @root_exact /docs?lang=en 302
+
+	@docs_paths {
+		path /docs /docs/* /api-docs /api-docs/*
+	}
+	handle @docs_paths {
+		reverse_proxy 127.0.0.1:18100 {
+			flush_interval -1
+		}
+	}
+
+	@console_bare path /test-console
+	redir @console_bare /test-console/ 308
+
+	handle_path /test-console/* {
+		basic_auth {
+			admin <REPLACE_WITH_CADDY_BCRYPT_HASH>
+		}
+		reverse_proxy 127.0.0.1:18120 {
+			flush_interval -1
+		}
+	}
+
+	# Secret path for Sub2API Admin UI (built with `vite build --base=/<SECRET_ADMIN_PREFIX>/`)
+	@sub2_mgr_bare path /<SECRET_ADMIN_PREFIX>
+	redir @sub2_mgr_bare /<SECRET_ADMIN_PREFIX>/ 308
+
+	handle_path /<SECRET_ADMIN_PREFIX>/* {
+		root * /var/www/sub2api-mgr-dist
+		try_files {path} /index.html
+		file_server
+	}
+
+	handle /v1/cluster/* {
+		reverse_proxy 127.0.0.1:18100 {
+			flush_interval -1
+		}
+	}
+
+	@gateway_api_paths {
+		path /v1/* /v1beta/* /videos /videos/* /video/* /images/* /chat/* /models /models/* /api/v1/* /setup/status /health
+	}
+	handle @gateway_api_paths {
+		reverse_proxy 127.0.0.1:18080 {
+			flush_interval -1
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Forwarded-Host {host}
+		}
+	}
+
+	handle {
+		respond "404 Not Found" 404
+	}
+}
+
+http://:80 {
+	import flow_routes
+}
+
+https://567531.xyz, https://www.567531.xyz {
+	import flow_routes
+}
