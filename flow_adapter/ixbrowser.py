@@ -100,6 +100,8 @@ class HubstudioClient:
         app_id: str = "",
         private_key: str = "",
         local_api_key: str = "",
+        headless: bool = False,
+        cdp_hide: bool = False,
         timeout: float = 45.0,
     ) -> None:
         import threading
@@ -108,6 +110,8 @@ class HubstudioClient:
         self.app_id = (app_id or "").strip()
         self.private_key = (private_key or "").strip()
         self.local_api_key = (local_api_key or "").strip()
+        self.headless = bool(headless)
+        self.cdp_hide = bool(cdp_hide)
         self.timeout = timeout
         self._lock = threading.Lock()
         self._endpoints: dict[int, BrowserEndpoint] = {}
@@ -226,15 +230,15 @@ class HubstudioClient:
             cached = self._endpoints.get(pid)
         if cached is not None and self._is_cdp_alive(cached.debugging_address):
             return cached
-        payload = self._post(
-            "/api/v1/browser/start",
-            {
-                "containerCode": str(pid),
-                "isHeadless": False,
-                "isWebDriverReadOnlyMode": False,
-                "args": ["--disable-extension-welcome-page"],
-            },
-        )
+        start_body: dict[str, Any] = {
+            "containerCode": str(pid),
+            "isHeadless": self.headless,
+            "isWebDriverReadOnlyMode": False,
+            "args": ["--disable-extension-welcome-page"],
+        }
+        if self.cdp_hide:
+            start_body["cdpHide"] = True
+        payload = self._post("/api/v1/browser/start", start_body)
         code = payload.get("code", -1)
         if str(code) != "0":
             msg = payload.get("msg") or payload.get("message") or "start failed"
@@ -264,6 +268,9 @@ def create_browser_client(
     provider: str = "ixbrowser",
     hubstudio_app_id: str = "",
     hubstudio_private_key: str = "",
+    hubstudio_api_key: str = "",
+    hubstudio_headless: bool = False,
+    hubstudio_cdp_hide: bool = False,
 ) -> IXBrowserClient | HubstudioClient:
     clean_provider = (provider or "").strip().lower()
     if clean_provider == "hubstudio" or (not clean_provider and ":6873" in (api_url or "")):
@@ -271,5 +278,8 @@ def create_browser_client(
             api_url or "http://127.0.0.1:6873",
             app_id=hubstudio_app_id,
             private_key=hubstudio_private_key,
+            local_api_key=hubstudio_api_key,
+            headless=hubstudio_headless,
+            cdp_hide=hubstudio_cdp_hide,
         )
     return IXBrowserClient(api_url or "http://127.0.0.1:53200")

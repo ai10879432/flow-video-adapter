@@ -13,7 +13,7 @@ foreach ($gitCand in @("C:\Program Files\Git\cmd", "$env:LOCALAPPDATA\Programs\G
     }
 }
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-    foreach ($ffCand in @("D:\ffmpeg-5.1.2-full_build\bin", "C:\ffmpeg\bin", (Join-Path $root "services\ffmpeg\bin"))) {
+    foreach ($ffCand in @("C:\Program Files\ffmpeg\bin", "C:\ffmpeg\bin", "D:\ffmpeg-5.1.2-full_build\bin", (Join-Path $root "services\ffmpeg\bin"))) {
         if (Test-Path -LiteralPath (Join-Path $ffCand "ffmpeg.exe")) {
             $env:PATH = "$ffCand;$env:PATH"
             break
@@ -109,9 +109,17 @@ if ((Test-Path -LiteralPath $legacyDeployJson) -and (Test-Path -LiteralPath $leg
         -PassThru
     @{ id = $proc.Id; path = $python; started = (Get-Date).ToUniversalTime().ToString("o") } |
         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dataDir "adapter-process.json") -Encoding UTF8
+    $adapterPort = 18110
+    $adapterJson = Join-Path $dataDir "adapter.json"
+    if (Test-Path -LiteralPath $adapterJson) {
+        try {
+            $cfg = Get-Content -LiteralPath $adapterJson -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($cfg.port) { $adapterPort = [int]$cfg.port }
+        } catch {}
+    }
     Write-Host "  已后台启动新 Flow Adapter 进程 (PID=$($proc.Id))，等待健康自检..."
     Start-Sleep -Seconds 3
-    $health = Invoke-RestMethod -Uri "http://127.0.0.1:18110/health" -TimeoutSec 15
+    $health = Invoke-RestMethod -Uri "http://127.0.0.1:${adapterPort}/health" -TimeoutSec 15
     Write-Host ("  [OK] 健康检查通过: node_id=" + $health.node_id + ", status=" + $health.status) -ForegroundColor Green
 
     $frpcExe = Join-Path $root "frpc.exe"

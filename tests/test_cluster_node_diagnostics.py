@@ -95,3 +95,49 @@ def test_cluster_mode_ignores_stale_local_sub2api_env(tmp_path: Path, monkeypatc
 
     worker.sync_schedulable_states(force=True)
     assert worker.is_schedulable(cfg.accounts[0]) is True
+
+
+def test_browser_provider_strictly_isolates_hubstudio_vs_ixbrowser(tmp_path: Path):
+    from flow_adapter.ixbrowser import HubstudioClient, IXBrowserClient
+
+    hs_cfg = Config(
+        host="127.0.0.1",
+        port=18110,
+        ixbrowser_api="http://127.0.0.1:53200",
+        accounts=_make_cluster_cfg(tmp_path).accounts,
+        poll_timeout_seconds=600,
+        submission_timeout_seconds=120,
+        node_id="win2",
+        cluster_secret="cluster-secret-xyz",
+        browser_provider="hubstudio",
+        hubstudio_api="http://127.0.0.1:6873",
+        hubstudio_api_key="hs-local-tok",
+        hubstudio_headless=True,
+        hubstudio_cdp_hide=True,
+    )
+    hs_worker = FlowWorker(hs_cfg, JobStore(tmp_path / "hs"))
+    assert isinstance(hs_worker.ix, HubstudioClient)
+    assert hs_worker.ix.base_url == "http://127.0.0.1:6873"
+    assert hs_worker.ix.local_api_key == "hs-local-tok"
+    assert hs_worker.ix.headless is True
+    assert hs_worker.ix.cdp_hide is True
+
+    ix_cfg = Config(
+        host="127.0.0.1",
+        port=18110,
+        ixbrowser_api="http://127.0.0.1:53200",
+        accounts=_make_cluster_cfg(tmp_path).accounts,
+        poll_timeout_seconds=600,
+        submission_timeout_seconds=120,
+        node_id="mac",
+        cluster_secret="cluster-secret-xyz",
+        browser_provider="ixbrowser",
+        hubstudio_api="http://127.0.0.1:6873",
+        hubstudio_api_key="ignored-on-ixbrowser",
+        hubstudio_headless=True,
+        hubstudio_cdp_hide=True,
+    )
+    ix_worker = FlowWorker(ix_cfg, JobStore(tmp_path / "ix"))
+    assert isinstance(ix_worker.ix, IXBrowserClient)
+    assert ix_worker.ix.base_url == "http://127.0.0.1:53200"
+

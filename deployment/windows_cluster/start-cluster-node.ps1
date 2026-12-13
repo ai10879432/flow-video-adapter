@@ -6,9 +6,9 @@ $logsDir = Join-Path $root "logs"
 $dataDir = Join-Path $root "data"
 New-Item -ItemType Directory -Force -Path $logsDir, $dataDir | Out-Null
 
-# Ensure FFmpeg is in PATH if installed in D:\ffmpeg-5.1.2-full_build\bin
+# Ensure FFmpeg is in PATH if installed in common Windows locations
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-    foreach ($cand in @("D:\ffmpeg-5.1.2-full_build\bin", "C:\ffmpeg\bin", (Join-Path $root "services\ffmpeg\bin"))) {
+    foreach ($cand in @("C:\Program Files\ffmpeg\bin", "C:\ffmpeg\bin", "D:\ffmpeg-5.1.2-full_build\bin", (Join-Path $root "services\ffmpeg\bin"))) {
         if (Test-Path -LiteralPath (Join-Path $cand "ffmpeg.exe")) {
             $env:PATH = "$cand;$env:PATH"
             break
@@ -24,7 +24,16 @@ $frpcCfg = Join-Path $dataDir "frpc.toml"
 if (-not (Test-Path -LiteralPath $frpcExe)) { throw "Missing frpc.exe at $frpcExe" }
 if (-not (Test-Path -LiteralPath $frpcCfg)) { throw "Missing frpc.toml at $frpcCfg" }
 
-if (-not (Get-NetTCPConnection -State Listen -LocalPort 18110 -ErrorAction SilentlyContinue)) {
+$adapterPort = 18110
+$adapterJson = Join-Path $dataDir "adapter.json"
+if (Test-Path -LiteralPath $adapterJson) {
+    try {
+        $cfg = Get-Content -LiteralPath $adapterJson -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($cfg.port) { $adapterPort = [int]$cfg.port }
+    } catch {}
+}
+
+if (-not (Get-NetTCPConnection -State Listen -LocalPort $adapterPort -ErrorAction SilentlyContinue)) {
     $adapterProc = Start-Process -FilePath $python `
         -ArgumentList @("-m", "flow_adapter.app") `
         -WorkingDirectory $root `
@@ -39,7 +48,7 @@ if (-not (Get-NetTCPConnection -State Listen -LocalPort 18110 -ErrorAction Silen
 
 for ($i = 0; $i -lt 30; $i++) {
     try {
-        $h = Invoke-RestMethod -Uri "http://127.0.0.1:18110/health" -TimeoutSec 2
+        $h = Invoke-RestMethod -Uri "http://127.0.0.1:${adapterPort}/health" -TimeoutSec 2
         if ($h.status -eq "ok") { break }
     } catch {}
     Start-Sleep -Seconds 1

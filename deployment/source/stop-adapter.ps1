@@ -11,9 +11,18 @@ if (Test-Path -LiteralPath $recordPath) {
     Remove-Item -LiteralPath $recordPath -Force -ErrorAction SilentlyContinue
 }
 
-$listeners = Get-NetTCPConnection -State Listen -LocalPort 18110 -ErrorAction SilentlyContinue
+$adapterPort = 18110
+$adapterJson = Join-Path $root "data\adapter.json"
+if (Test-Path -LiteralPath $adapterJson) {
+    try {
+        $cfg = Get-Content -LiteralPath $adapterJson -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($cfg.port) { $adapterPort = [int]$cfg.port }
+    } catch {}
+}
+
+$listeners = Get-NetTCPConnection -State Listen -LocalPort $adapterPort -ErrorAction SilentlyContinue
 foreach ($conn in $listeners) {
     Stop-Process -Id $conn.OwningProcess -Force -ErrorAction SilentlyContinue
-    Write-Host "Stopped listener on :18110 PID=$($conn.OwningProcess)"
+    Write-Host "Stopped listener on :$adapterPort PID=$($conn.OwningProcess)"
 }
 Write-Host "Flow Adapter is stopped."

@@ -305,11 +305,19 @@ class FlowWorker:
     def __init__(self, config: Config, store: JobStore) -> None:
         self.config = config
         self.store = store
+        browser_api_url = (
+            (config.hubstudio_api or config.ixbrowser_api)
+            if config.browser_provider == "hubstudio"
+            else config.ixbrowser_api
+        )
         self.ix = create_browser_client(
-            config.ixbrowser_api,
+            browser_api_url,
             provider=config.browser_provider,
             hubstudio_app_id=config.hubstudio_app_id,
-            hubstudio_private_key=config.hubstudio_private_key,
+            hubstudio_private_key=config.hubstudio_private_key or config.hubstudio_app_secret,
+            hubstudio_api_key=config.hubstudio_api_key,
+            hubstudio_headless=config.hubstudio_headless,
+            hubstudio_cdp_hide=config.hubstudio_cdp_hide,
         )
         self.sub2api = Sub2APIClient()
         self.quota = QuotaStore(self.store.root / "quota.json")
