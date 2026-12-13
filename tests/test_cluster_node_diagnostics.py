@@ -141,3 +141,66 @@ def test_browser_provider_strictly_isolates_hubstudio_vs_ixbrowser(tmp_path: Pat
     assert isinstance(ix_worker.ix, IXBrowserClient)
     assert ix_worker.ix.base_url == "http://127.0.0.1:53200"
 
+
+def test_hubstudio_ignores_proxy_public_ip_for_local_cdp_endpoint():
+    from flow_adapter.ixbrowser import HubstudioClient
+
+    # Real payload shape from HubStudio when a container uses an overseas proxy exit IP:
+    # `data["ip"]` is the proxy's public IP (`103.163.54.83`), while `debuggingPort` listens locally on `127.0.0.1`.
+    ep = HubstudioClient._parse_endpoint(
+        1822980987,
+        {
+            "debuggingPort": 13119,
+            "ip": "103.163.54.83",
+            "ws": {
+                "puppeteer": "ws://103.163.54.83:13119/devtools/browser/0123-abcd",
+                "selenium": "103.163.54.83:13119",
+            },
+        },
+    )
+    assert ep.profile_id == 1822980987
+    assert ep.debugging_address == "127.0.0.1:13119"
+    assert ep.ws == "ws://127.0.0.1:13119/devtools/browser/0123-abcd"
+
+
+def test_cdp_timeout_and_browser_open_errors_mark_pre_submit_unbilled(tmp_path: Path, monkeypatch):
+    import asyncio
+    from flow_adapter.ixbrowser import BrowserEndpoint, IXBrowserError
+    from flow_adapter.jobs import Job
+    from flow_adapter.worker import classify_error
+
+    cdp_err = RuntimeError(
+        "BrowserType.connect_over_cdp: connect ETIMEDOUT 103.163.54.83:13119\n"
+        "Call log:\n  - <ws preparing> retrieving websocket url from http://103.163.54.83:13119"
+    )
+    assert classify_error(cdp_err) == "network_error"
+    assert classify_error(IXBrowserError("Hubstudio containerCode 1822980987: start failed")) == "network_error"
+
+    cfg = _make_cluster_cfg(tmp_path)
+    store = JobStore(tmp_path / "cdp-failover")
+    worker = FlowWorker(cfg, store)
+    monkeypatch.setattr(
+        worker.ix,
+        "open",
+        lambda pid: BrowserEndpoint(profile_id=pid, debugging_address="127.0.0.1:13119"),
+    )
+
+    class _FailingCdpPlaywright:
+        async def start(self):
+            raise cdp_err
+
+    monkeypatch.setattr(worker, "_playwright", lambda _acc: _FailingCdpPlaywright())
+
+    job = Job(
+        id="flow-win2-unbilled-cdp-timeout",
+        profile_id=cfg.accounts[0].profile_id,
+        request={"prompt": "cyberpunk rain street", "model": "omni-1.2-flash", "_disable_local_reassign": True},
+    )
+    store.save(job)
+    asyncio.run(worker._run(job, cfg.accounts[0]))
+
+    assert job.status == "failed"
+    assert job.error_category == "network_error"
+    assert job.pre_submit_unbilled is True
+
+

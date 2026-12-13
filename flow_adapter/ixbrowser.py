@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ipaddress
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 
@@ -165,11 +167,53 @@ class HubstudioClient:
             sess.close()
 
     @staticmethod
-    def _parse_endpoint(profile_id: int, data: dict[str, Any]) -> BrowserEndpoint:
-        ip = str(data.get("ip") or "127.0.0.1").strip() or "127.0.0.1"
+    def _is_loopback_host(host: str) -> bool:
+        clean = (host or "").strip().strip("[]")
+        if not clean:
+            return False
+        if clean.lower() == "localhost":
+            return True
+        try:
+            return ipaddress.ip_address(clean).is_loopback
+        except ValueError:
+            return False
+
+    @staticmethod
+    def _is_global_public_ip(host: str) -> bool:
+        clean = (host or "").strip().strip("[]")
+        if not clean:
+            return False
+        try:
+            addr = ipaddress.ip_address(clean)
+            return bool(addr.is_global and not addr.is_loopback and not addr.is_private)
+        except ValueError:
+            return False
+
+    def _cdp_host(self) -> str:
+        try:
+            return (urlsplit(self.base_url).hostname or "127.0.0.1").strip() or "127.0.0.1"
+        except ValueError:
+            return "127.0.0.1"
+
+    @classmethod
+    def _parse_endpoint(
+        cls,
+        profile_id: int,
+        data: dict[str, Any],
+        *,
+        cdp_host: str = "127.0.0.1",
+    ) -> BrowserEndpoint:
+        # Note: HubStudio's `data["ip"]` field carries the container's outbound proxy
+        # public IP (e.g. `103.163.54.83`), NOT the local Chrome DevTools bind address!
+        # Chrome's debuggingPort always listens on the HubStudio host (`127.0.0.1`).
+        local_host = (cdp_host or "127.0.0.1").strip() or "127.0.0.1"
+        raw_ip = str(data.get("ip") or "").strip()
+        host = raw_ip if cls._is_loopback_host(raw_ip) else local_host
+
         port = data.get("debuggingPort") or data.get("debugPort")
         ws_raw = data.get("ws")
         ws_url: str | None = None
+        selenium_addr = ""
         address = ""
 
         if isinstance(ws_raw, dict):
@@ -178,14 +222,30 @@ class HubstudioClient:
                 or ws_raw.get("puppeteer")
                 or ""
             ).strip() or None
-            if not port and ws_raw.get("selenium"):
-                address = str(ws_raw["selenium"]).strip()
+            if ws_raw.get("selenium"):
+                selenium_addr = str(ws_raw["selenium"]).strip()
         elif isinstance(ws_raw, str) and ws_raw.strip():
             ws_url = ws_raw.strip()
 
+        if ws_url and "://" in ws_url:
+            parts = urlsplit(ws_url)
+            ws_host = parts.hostname or ""
+            ws_port = parts.port
+            if ws_host and cls._is_global_public_ip(ws_host) and ws_port:
+                ws_url = f"{parts.scheme}://{local_host}:{ws_port}{parts.path}"
+                if parts.query:
+                    ws_url += f"?{parts.query}"
+
+        if selenium_addr and ":" in selenium_addr:
+            sel_host, sel_port = selenium_addr.rsplit(":", 1)
+            if cls._is_global_public_ip(sel_host):
+                selenium_addr = f"{local_host}:{sel_port}"
+
         if port:
-            address = f"{ip}:{int(port)}"
-        if not address and ws_url and "://" in ws_url:
+            address = f"{host}:{int(port)}"
+        elif selenium_addr:
+            address = selenium_addr
+        elif ws_url and "://" in ws_url:
             host_port = ws_url.split("://", 1)[1].split("/", 1)[0].strip()
             if ":" in host_port:
                 address = host_port
@@ -219,7 +279,7 @@ class HubstudioClient:
                 if code_str == str(profile_id) and (
                     item.get("debuggingPort") or item.get("debugPort")
                 ) and status_val in (0, "0", "open", "running", True, None):
-                    return self._parse_endpoint(profile_id, item)
+                    return self._parse_endpoint(profile_id, item, cdp_host=self._cdp_host())
         except Exception:
             return None
         return None
@@ -243,7 +303,7 @@ class HubstudioClient:
         if str(code) != "0":
             msg = payload.get("msg") or payload.get("message") or "start failed"
             raise IXBrowserError(f"Hubstudio containerCode {pid}: {msg} (code={code})")
-        ep = self._parse_endpoint(pid, payload.get("data") or {})
+        ep = self._parse_endpoint(pid, payload.get("data") or {}, cdp_host=self._cdp_host())
         with self._lock:
             self._endpoints[pid] = ep
         return ep

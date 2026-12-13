@@ -144,7 +144,7 @@ class HubNodeTransport:
             f"{node.base_url}/internal/node/sync",
             json={"switches": {str(k): bool(v) for k, v in switches.items()}},
             headers=self._headers(),
-            timeout=self.req_timeout,
+            timeout=(self.connect_timeout, min(self.req_timeout, 6.0)),
         )
         resp.raise_for_status()
         return resp.json()

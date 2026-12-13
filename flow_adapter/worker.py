@@ -65,7 +65,7 @@ from .gemini_video import (
     normalize_video_request,
     validate_video_duration,
 )
-from .ixbrowser import IXBrowserClient, create_browser_client
+from .ixbrowser import IXBrowserClient, IXBrowserError, create_browser_client
 from .jobs import Job, JobStore
 from .platform_keys import select_all_shortcut
 from .quota import QuotaSnapshot, QuotaStore, fetch_migrated_credits
@@ -97,6 +97,11 @@ _NETWORK_ERROR_MARKERS = (
     "ERR_NAME_NOT_RESOLVED",
     "ERR_INTERNET_DISCONNECTED",
     "ERR_SSL_PROTOCOL_ERROR",
+    "connect_over_cdp",
+    "connect ETIMEDOUT",
+    "connect ECONNREFUSED",
+    "ECONNRESET",
+    "EHOSTUNREACH",
 )
 
 _VIDEO_MODEL_ENUMS = {
@@ -160,7 +165,10 @@ def classify_error(exc: BaseException) -> str:
     if (getattr(exc, "status", None) == 403 or getattr(exc, "status_code", None) == 403
             or re.search(r"(?:http(?:_status)?[ :=]*|status[ :=]+)403\b", str(exc), re.I)):
         return "http_403"
-    if not is_ambiguous_submit_timeout(exc) and any(marker in str(exc) for marker in _NETWORK_ERROR_MARKERS):
+    if not is_ambiguous_submit_timeout(exc) and (
+        isinstance(exc, IXBrowserError)
+        or any(marker in str(exc) for marker in _NETWORK_ERROR_MARKERS)
+    ):
         return "network_error"
     if isinstance(exc, UploadDiagnosticError):
         return "upload_error"
