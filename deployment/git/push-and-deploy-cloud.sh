@@ -7,7 +7,7 @@ cd "$ROOT"
 BRANCH="${1:-main}"
 
 # Safety check: verify no live data/ secrets or private credential docs are tracked
-LEAKED="$(git ls-files | grep -E '^data/(?!adapter\.example\.json)|含云端密码|\.env$' || true)"
+LEAKED="$(git ls-files | grep -v '^data/adapter\.example\.json$' | grep -E '^data/|含云端密码|\.env$' || true)"
 if [[ -n "$LEAKED" ]]; then
   echo "[ABORT] Refusing to push sensitive or per-node runtime files:" >&2
   echo "$LEAKED" >&2
