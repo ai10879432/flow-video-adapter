@@ -99,28 +99,66 @@ class HubstudioClient:
         *,
         app_id: str = "",
         private_key: str = "",
+        local_api_key: str = "",
         timeout: float = 45.0,
     ) -> None:
+        import threading
+
         self.base_url = (base_url or "http://127.0.0.1:6873").rstrip("/")
         self.app_id = (app_id or "").strip()
         self.private_key = (private_key or "").strip()
+        self.local_api_key = (local_api_key or "").strip()
         self.timeout = timeout
+        self._lock = threading.Lock()
+        self._endpoints: dict[int, BrowserEndpoint] = {}
 
-    def _post(self, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        auth = (self.app_id, self.private_key) if (self.app_id and self.private_key) else None
+    @staticmethod
+    def _is_cdp_alive(debugging_address: str) -> bool:
+        if not debugging_address:
+            return False
         sess = requests.Session()
         sess.trust_env = False
-        response = sess.post(
-            self.base_url + path,
-            json=body or {},
-            auth=auth,
-            timeout=self.timeout,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, dict):
-            raise IXBrowserError(f"Hubstudio returned invalid JSON for {path}")
-        return payload
+        try:
+            resp = sess.get(f"http://{debugging_address}/json/version", timeout=1.5)
+            return resp.status_code == 200
+        except Exception:
+            return False
+        finally:
+            sess.close()
+
+    def _post(self, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        # Only send HTTP Basic upfront for short Connector keys; huge RSA PKCS#8 appSecrets
+        # belong to HubStudio OpenAPI OAuth2 and should not be sent as unsolicited Basic headers.
+        use_basic = bool(self.app_id and self.private_key and len(self.private_key) <= 256)
+        auth = (self.app_id, self.private_key) if use_basic else None
+        headers: dict[str, str] = {"Accept-Language": "zh-CN", "Content-Type": "application/json"}
+        if self.local_api_key:
+            headers["Authorization"] = self.local_api_key
+        sess = requests.Session()
+        sess.trust_env = False
+        try:
+            response = sess.post(
+                self.base_url + path,
+                headers=headers,
+                json=body or {},
+                auth=auth,
+                timeout=self.timeout,
+            )
+            if response.status_code in {401, 403} and not use_basic and self.app_id and self.private_key:
+                response = sess.post(
+                    self.base_url + path,
+                    headers=headers,
+                    json=body or {},
+                    auth=(self.app_id, self.private_key),
+                    timeout=self.timeout,
+                )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise IXBrowserError(f"Hubstudio returned invalid JSON for {path}")
+            return payload
+        finally:
+            sess.close()
 
     @staticmethod
     def _parse_endpoint(profile_id: int, data: dict[str, Any]) -> BrowserEndpoint:
@@ -183,10 +221,15 @@ class HubstudioClient:
         return None
 
     def open(self, profile_id: int) -> BrowserEndpoint:
+        pid = int(profile_id)
+        with self._lock:
+            cached = self._endpoints.get(pid)
+        if cached is not None and self._is_cdp_alive(cached.debugging_address):
+            return cached
         payload = self._post(
             "/api/v1/browser/start",
             {
-                "containerCode": str(profile_id),
+                "containerCode": str(pid),
                 "isHeadless": False,
                 "isWebDriverReadOnlyMode": False,
                 "args": ["--disable-extension-welcome-page"],
@@ -195,18 +238,24 @@ class HubstudioClient:
         code = payload.get("code", -1)
         if str(code) != "0":
             msg = payload.get("msg") or payload.get("message") or "start failed"
-            raise IXBrowserError(f"Hubstudio containerCode {profile_id}: {msg} (code={code})")
-        return self._parse_endpoint(profile_id, payload.get("data") or {})
+            raise IXBrowserError(f"Hubstudio containerCode {pid}: {msg} (code={code})")
+        ep = self._parse_endpoint(pid, payload.get("data") or {})
+        with self._lock:
+            self._endpoints[pid] = ep
+        return ep
 
     def close(self, profile_id: int) -> None:
+        pid = int(profile_id)
+        with self._lock:
+            self._endpoints.pop(pid, None)
         payload = self._post(
             "/api/v1/browser/stop",
-            {"containerCode": str(profile_id)},
+            {"containerCode": str(pid)},
         )
         code = payload.get("code", -1)
         if str(code) != "0":
             msg = payload.get("msg") or payload.get("message") or "stop failed"
-            raise IXBrowserError(f"Hubstudio containerCode {profile_id}: {msg} (code={code})")
+            raise IXBrowserError(f"Hubstudio containerCode {pid}: {msg} (code={code})")
 
 
 def create_browser_client(
