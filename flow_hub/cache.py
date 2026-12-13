@@ -599,11 +599,17 @@ class VideoCache24h:
         lru_removed = 0
         survivors: list[dict] = []
 
+        import gc
+
+        gc.collect()
         for entry in entries:
             jid = str(entry["job_id"])
             path = Path(str(entry["file_path"]))
             if float(entry["expires_at"]) <= now or not path.is_file():
-                path.unlink(missing_ok=True)
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
                 self.store.delete_cache_entry(jid)
                 expired_removed += 1
             else:
@@ -615,7 +621,10 @@ class VideoCache24h:
                 break
             jid = str(entry["job_id"])
             path = Path(str(entry["file_path"]))
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
             self.store.delete_cache_entry(jid)
             total_bytes -= int(entry["size_bytes"])
             lru_removed += 1

@@ -390,9 +390,7 @@ class FlowWorker:
                 return
             states: dict[int, bool] = {}
             conflicts: dict[int, str] = {}
-            use_hub_push = bool(self._hub_switches) or (
-                bool(self.config.cluster_secret) and not self.sub2api.env_path.is_file()
-            )
+            use_hub_push = bool(self._hub_switches) or bool(self.config.cluster_secret)
             for account in self.config.accounts:
                 if account.sub2api_account_id is None:
                     enabled = account.schedulable
@@ -676,6 +674,8 @@ class FlowWorker:
         for configured_key in self.config.universal_keys:
             if configured_key and secrets.compare_digest(configured_key, token):
                 return True
+        if self.config.cluster_secret:
+            return False
         try:
             universal = self.sub2api.key_by_name("universal")
             return bool(universal and secrets.compare_digest(universal, token))
@@ -1198,7 +1198,7 @@ class FlowWorker:
             self.recovery.event("remote_schedule_sync_failed", account.profile_id)
         if count >= MANUAL_REVIEW_AFTER:
             revision = None
-            if account.sub2api_account_id is not None:
+            if account.sub2api_account_id is not None and not self.config.cluster_secret:
                 try:
                     revision = (await asyncio.to_thread(
                         self.sub2api.get_schedule_state, account.sub2api_account_id))["revision"]
@@ -1987,7 +1987,7 @@ class FlowWorker:
                     snapshot = self.quota.exhausted(account.profile_id, account.quota_total)
                     await asyncio.to_thread(self._halt_for_quota, account, snapshot, "insufficient_credits_error")
                     try:
-                        if account.sub2api_account_id is not None:
+                        if account.sub2api_account_id is not None and not self.config.cluster_secret:
                             await asyncio.to_thread(
                                 self.sub2api.set_exhausted,
                                 account.sub2api_account_id,

@@ -7,6 +7,20 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location -LiteralPath $root
 
+foreach ($gitCand in @("C:\Program Files\Git\cmd", "$env:LOCALAPPDATA\Programs\Git\cmd", "$env:LOCALAPPDATA\Programs\MinGit\cmd")) {
+    if ((Test-Path -LiteralPath (Join-Path $gitCand "git.exe")) -and ($env:PATH -notlike "*$gitCand*")) {
+        $env:PATH = "$gitCand;$env:PATH"
+    }
+}
+if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+    foreach ($ffCand in @("D:\ffmpeg-5.1.2-full_build\bin", "C:\ffmpeg\bin", (Join-Path $root "services\ffmpeg\bin"))) {
+        if (Test-Path -LiteralPath (Join-Path $ffCand "ffmpeg.exe")) {
+            $env:PATH = "$ffCand;$env:PATH"
+            break
+        }
+    }
+}
+
 Write-Host "=== [1/4] 检查本地 Git 工作区状态 ===" -ForegroundColor Cyan
 if (-not (Test-Path -LiteralPath (Join-Path $root ".git"))) {
     throw "当前目录尚未初始化 Git！请先运行一次：powershell -ExecutionPolicy Bypass -File deployment\git\bootstrap-existing-node.ps1"
@@ -84,10 +98,37 @@ if ((Test-Path -LiteralPath $legacyDeployJson) -and (Test-Path -LiteralPath $leg
     }
     Start-Sleep -Seconds 1
     $logsDir = Join-Path $root "logs"
-    New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
-    $proc = Start-Process -FilePath $python -ArgumentList @("-m", "flow_adapter.app") -WorkingDirectory $root -WindowStyle Hidden -PassThru
+    $dataDir = Join-Path $root "data"
+    New-Item -ItemType Directory -Force -Path $logsDir, $dataDir | Out-Null
+    $proc = Start-Process -FilePath $python `
+        -ArgumentList @("-m", "flow_adapter.app") `
+        -WorkingDirectory $root `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput (Join-Path $logsDir "adapter.out.log") `
+        -RedirectStandardError (Join-Path $logsDir "adapter.err.log") `
+        -PassThru
+    @{ id = $proc.Id; path = $python; started = (Get-Date).ToUniversalTime().ToString("o") } |
+        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dataDir "adapter-process.json") -Encoding UTF8
     Write-Host "  已后台启动新 Flow Adapter 进程 (PID=$($proc.Id))，等待健康自检..."
     Start-Sleep -Seconds 3
     $health = Invoke-RestMethod -Uri "http://127.0.0.1:18110/health" -TimeoutSec 15
     Write-Host ("  [OK] 健康检查通过: node_id=" + $health.node_id + ", status=" + $health.status) -ForegroundColor Green
+
+    $frpcExe = Join-Path $root "frpc.exe"
+    $frpcCfg = Join-Path $dataDir "frpc.toml"
+    if ((Test-Path -LiteralPath $frpcExe) -and (Test-Path -LiteralPath $frpcCfg)) {
+        $runningFrpc = Get-Process -Name "frpc" -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $frpcExe }
+        if (-not $runningFrpc) {
+            $frpcProc = Start-Process -FilePath $frpcExe `
+                -ArgumentList @("-c", $frpcCfg) `
+                -WorkingDirectory $root `
+                -WindowStyle Hidden `
+                -RedirectStandardOutput (Join-Path $logsDir "frpc.out.log") `
+                -RedirectStandardError (Join-Path $logsDir "frpc.err.log") `
+                -PassThru
+            Write-Host "  已自动拉起 frpc 内网穿透隧道 (PID=$($frpcProc.Id))" -ForegroundColor Green
+        } else {
+            Write-Host "  [OK] frpc 内网穿透隧道运行中 (PID=$($runningFrpc[0].Id))" -ForegroundColor Green
+        }
+    }
 }

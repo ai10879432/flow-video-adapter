@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import mimetypes
 from pathlib import Path
@@ -52,11 +53,16 @@ from .policy_errors import (
 from . import watermark_remover
 
 
-def create_app(config: Config | None = None, *, start_background: bool = False) -> Flask:
+def create_app(
+    config: Config | None = None,
+    *,
+    start_background: bool = False,
+    data_dir: Path | None = None,
+) -> Flask:
     cfg = config or load_config()
     app = Flask(__name__)
     register_docs_routes(app)
-    data_root = Path(__file__).resolve().parents[1] / "data"
+    data_root = data_dir or (Path(__file__).resolve().parents[1] / "data")
     if cfg.cluster_database_url:
         from .cluster_store import ClusterDB, ClusterJobStore
 

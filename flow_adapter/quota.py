@@ -17,9 +17,26 @@ MIGRATED_CREDITS_RPC = "nzlxg"
 MIN_GENERATION_CREDITS = 15
 
 
+def _is_zero_balance_frame(payload: list[object]) -> bool:
+    """Detect Google JSPB omitted-default-0 `nzlxg` balance frames."""
+    return (
+        len(payload) >= 7
+        and payload[0] is None
+        and payload[5] is None
+        and (payload[1] is None or (isinstance(payload[1], int) and not isinstance(payload[1], bool)))
+        and isinstance(payload[2], int)
+        and not isinstance(payload[2], bool)
+        and isinstance(payload[3], int)
+        and not isinstance(payload[3], bool)
+        and isinstance(payload[6], list)
+    )
+
+
 def _credits_from_payload(payload: object) -> int | None:
     if not isinstance(payload, list) or len(payload) < 6:
         return None
+    if _is_zero_balance_frame(payload):
+        return 0
     first, repeated = payload[0], payload[5]
     if isinstance(first, bool) or not isinstance(first, int) or first != repeated:
         return None
@@ -49,7 +66,14 @@ async def read_migrated_credit_ui(page: Page) -> int | None:
     finally:
         if opened:
             try:
-                await page.keyboard.press("Escape")
+                close_btn = page.locator(
+                    ".flow-account-panel-overlay button[aria-label*='Close' i], "
+                    ".flow-account-panel-overlay button[aria-label*='关闭']"
+                ).first
+                if await close_btn.count():
+                    await close_btn.click(force=True, timeout=1500)
+                else:
+                    await page.keyboard.press("Escape")
             except Exception:
                 pass
 

@@ -68,8 +68,14 @@ class Config:
     cluster_database_url: str = ""
     cluster_secret: str = ""
     browser_provider: str = "ixbrowser"
+    hubstudio_api: str = "http://127.0.0.1:6873"
     hubstudio_app_id: str = ""
     hubstudio_private_key: str = ""
+    hubstudio_app_secret: str = ""
+    hubstudio_group_code: int | None = None
+    hubstudio_api_key: str = ""
+    hubstudio_cdp_hide: bool = False
+    hubstudio_headless: bool = False
     image_generation_enabled: bool = False
     cloud_hub_url: str = ""
     cloud_direct_download: bool = True
@@ -217,12 +223,39 @@ def load_config() -> Config:
     resolved_cluster_secret = str(
         os.getenv("FLOW_CLUSTER_SECRET") or raw.get("cluster_secret") or ""
     ).strip()
+    resolved_provider = str(
+        os.getenv("FLOW_BROWSER_PROVIDER")
+        or raw.get("browser_provider")
+        or (
+            "hubstudio"
+            if (
+                ":6873" in str(raw.get("browser_api") or raw.get("hubstudio_api") or raw.get("ixbrowser_api") or "")
+                or ("hubstudio_api" in raw and "ixbrowser_api" not in raw)
+            )
+            else "ixbrowser"
+        )
+    ).strip().lower()
+    resolved_hs_api = str(
+        os.getenv("FLOW_HUBSTUDIO_API")
+        or raw.get("hubstudio_api")
+        or (raw.get("browser_api") if resolved_provider == "hubstudio" else "")
+        or "http://127.0.0.1:6873"
+    ).rstrip("/")
+    if resolved_provider == "hubstudio":
+        resolved_browser_api = str(
+            raw.get("browser_api")
+            or raw.get("hubstudio_api")
+            or (raw.get("ixbrowser_api") if ":53200" not in str(raw.get("ixbrowser_api") or "") else "")
+            or resolved_hs_api
+        ).rstrip("/")
+    else:
+        resolved_browser_api = str(
+            raw.get("browser_api") or raw.get("ixbrowser_api") or "http://127.0.0.1:53200"
+        ).rstrip("/")
     return Config(
         host=str(raw.get("host", "127.0.0.1")),
         port=int(raw.get("port", 18110)),
-        ixbrowser_api=str(
-            raw.get("browser_api") or raw.get("ixbrowser_api") or "http://127.0.0.1:53200"
-        ).rstrip("/"),
+        ixbrowser_api=resolved_browser_api,
         accounts=accounts,
         poll_timeout_seconds=int(raw.get("poll_timeout_seconds", 900)),
         submission_timeout_seconds=int(raw.get("submission_timeout_seconds", 180)),
@@ -258,11 +291,8 @@ def load_config() -> Config:
             os.getenv("FLOW_CLUSTER_DATABASE_URL") or raw.get("cluster_database_url") or ""
         ).strip(),
         cluster_secret=resolved_cluster_secret,
-        browser_provider=str(
-            os.getenv("FLOW_BROWSER_PROVIDER")
-            or raw.get("browser_provider")
-            or ("hubstudio" if ":6873" in str(raw.get("browser_api") or raw.get("ixbrowser_api") or "") else "ixbrowser")
-        ).strip().lower(),
+        browser_provider=resolved_provider,
+        hubstudio_api=resolved_hs_api,
         hubstudio_app_id=str(
             os.getenv("FLOW_HUBSTUDIO_APP_ID") or raw.get("hubstudio_app_id") or ""
         ).strip(),
@@ -272,6 +302,20 @@ def load_config() -> Config:
             or raw.get("hubstudio_app_secret")
             or ""
         ).strip(),
+        hubstudio_app_secret=str(
+            os.getenv("FLOW_HUBSTUDIO_APP_SECRET") or raw.get("hubstudio_app_secret") or ""
+        ).strip(),
+        hubstudio_group_code=(
+            int(gc)
+            if (gc := (os.getenv("FLOW_HUBSTUDIO_GROUP_CODE") or raw.get("hubstudio_group_code")))
+            not in (None, "", 0)
+            else None
+        ),
+        hubstudio_api_key=str(
+            os.getenv("FLOW_HUBSTUDIO_API_KEY") or raw.get("hubstudio_api_key") or ""
+        ).strip(),
+        hubstudio_cdp_hide=bool(raw.get("hubstudio_cdp_hide", False)),
+        hubstudio_headless=bool(raw.get("hubstudio_headless", False)),
         image_generation_enabled=(
             str(os.getenv("FLOW_IMAGE_GENERATION_ENABLED")).strip().lower() in {"1", "true", "yes"}
             if os.getenv("FLOW_IMAGE_GENERATION_ENABLED") is not None
