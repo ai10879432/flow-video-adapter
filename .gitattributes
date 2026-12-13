@@ -1,0 +1,19 @@
+# Normalize text files across macOS, Linux (Cloud), and Windows nodes
+* text=auto eol=lf
+
+# Shell scripts must ALWAYS keep LF line endings (even when pulled on Windows)
+*.sh text eol=lf
+*.service text eol=lf
+Caddyfile text eol=lf
+
+# Windows batch & PowerShell scripts keep CRLF line endings
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary

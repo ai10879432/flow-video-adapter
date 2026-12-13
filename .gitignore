@@ -1,0 +1,72 @@
+# =====================================================================
+# Flow Video Adapter — Multi-Endpoint (Mac / Windows / Cloud) .gitignore
+# Ensures `git pull` NEVER overwrites per-node browser accounts, tokens,
+# frpc tunnels, databases, caches, virtualenvs, or logs.
+# =====================================================================
+
+# Per-node runtime configuration, databases, generated media & state
+/data/*
+!/data/adapter.example.json
+/data.backup-*/
+
+# Logs, release packages, and local backups
+/logs/
+/dist/
+/build/
+*.log
+*.bak
+*.tmp
+*.orig
+*.patch
+
+# Bundled third-party runtimes / binaries (never track in source repo)
+/runtime/
+/services/
+/sources/
+node_modules/
+
+# Python virtual environments & bytecode caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+*.whl
+
+# Secrets, private credential docs, and local environment files
+.env
+.env.*
+!.env.example
+!.env.sample
+*含云端密码*
+*credentials*.json
+*secret*.json
+
+# Media outputs, SQLite databases, and archives
+*.mp4
+*.webm
+*.mov
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+*.zip
+*.tar.gz
+*.7z
+*.exe
+*.dll
+*.so
+*.dylib
+
+# OS & Editor metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json

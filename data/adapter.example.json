@@ -1,0 +1,16 @@
+{
+  "host": "127.0.0.1",
+  "port": 18110,
+  "ixbrowser_api": "http://127.0.0.1:53200",
+  "universal_keys": [],
+  "accounts": [],
+  "backend": "gflow-cli",
+  "poll_timeout_seconds": 1800,
+  "submission_timeout_seconds": 180,
+  "quota_refresh_interval_seconds": 3600,
+  "profile_cooldown_seconds": 180,
+  "profile_cooldown_max_seconds": 300,
+  "round_robin_bound_accounts": true,
+  "reuse_project": true,
+  "remove_watermark": true
+}

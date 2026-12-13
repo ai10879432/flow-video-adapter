@@ -1,0 +1,1781 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flow 视频 & 图片生成测试控制台</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #111827;
+      --panel-2: #1e293b;
+      --border: #293548;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #8b5cf6;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: radial-gradient(circle at top right, #172554 0%, var(--bg) 42%);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 18px 22px 48px;
+    }
+    /* Header */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      background: rgba(17, 24, 39, 0.88);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+      margin-bottom: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-logo {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 18px;
+      box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
+    }
+    .brand-title { font-size: 17px; font-weight: 700; letter-spacing: 0.2px; }
+    .brand-sub { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .lan-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: rgba(16, 185, 129, 0.14);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: 999px;
+      padding: 1px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .lan-pill:hover { background: rgba(16, 185, 129, 0.24); }
+    .target-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    select, input[type="text"], input[type="password"], input[type="number"], textarea {
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 11px;
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    select:focus, input:focus, textarea:focus { border-color: var(--accent); }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+      color: #fff;
+      background: var(--accent);
+      text-decoration: none;
+    }
+    .btn:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-ghost {
+      background: var(--panel-2);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .btn-ghost:hover:not(:disabled) { background: #334155; }
+    .btn-green { background: #059669; }
+    .btn-green:hover:not(:disabled) { background: #047857; }
+    .btn-lg { padding: 11px 20px; font-size: 14px; width: 100%; border-radius: 10px; }
+
+    /* Cluster Bar */
+    .cluster-bar {
+      background: rgba(17, 24, 39, 0.78);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 16px;
+      margin-bottom: 16px;
+    }
+    .cluster-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .cluster-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: #cbd5e1;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .slots-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+      gap: 10px;
+    }
+    .slot-card {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 12px;
+      font-size: 12px;
+    }
+    .slot-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .badge-ok { background: rgba(16, 185, 129, 0.16); color: #34d399; }
+    .badge-warn { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
+    .badge-off { background: rgba(148, 163, 184, 0.15); color: #94a3b8; }
+    .badge-err { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+    .badge-mac { background: rgba(59, 130, 246, 0.2); color: #60a5fa; }
+    .quota-track {
+      height: 5px;
+      background: #1e293b;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 5px;
+    }
+    .quota-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #10b981, #3b82f6);
+      border-radius: 999px;
+    }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      padding: 9px 18px;
+      border-radius: 9px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .tab-btn:hover { color: var(--text); background: rgba(30, 41, 59, 0.6); }
+    .tab-btn.active {
+      color: #fff;
+      background: var(--panel-2);
+      border-color: #3b82f6;
+      box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
+    }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+
+    /* Two-column workspace */
+    .workspace {
+      display: grid;
+      grid-template-columns: 460px 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 1040px) {
+      .workspace { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: rgba(17, 24, 39, 0.9);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+    }
+    .card-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .field { margin-bottom: 14px; }
+    .field label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #cbd5e1;
+      margin-bottom: 6px;
+    }
+    .field select, .field input[type="text"], .field textarea { width: 100%; }
+    .field textarea { min-height: 98px; resize: vertical; line-height: 1.5; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+
+    /* Aspect / Mode chips */
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      color: #cbd5e1;
+      padding: 5px 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+    }
+    .chip:hover { border-color: #475569; }
+    .chip.active {
+      background: rgba(59, 130, 246, 0.2);
+      border-color: var(--accent);
+      color: #60a5fa;
+    }
+    .preset-chip {
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 3px 9px;
+      background: rgba(139, 92, 246, 0.12);
+      border: 1px solid rgba(139, 92, 246, 0.3);
+      color: #c4b5fd;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .preset-chip:hover { background: rgba(139, 92, 246, 0.24); }
+
+    /* Upload Dropzone */
+    .dropzone {
+      border: 1.5px dashed #334155;
+      border-radius: 9px;
+      padding: 12px;
+      text-align: center;
+      background: #0f172a;
+      cursor: pointer;
+      transition: border-color 0.15s;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .dropzone:hover, .dropzone.dragover { border-color: var(--accent); color: var(--text); }
+    .thumbs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .thumb-item {
+      position: relative;
+      width: 66px;
+      height: 66px;
+      border-radius: 7px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #000;
+    }
+    .thumb-item img { width: 100%; height: 100%; object-fit: cover; }
+    .thumb-del {
+      position: absolute;
+      top: 2px;
+      right: 2px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: rgba(239, 68, 68, 0.9);
+      color: #fff;
+      border: none;
+      font-size: 11px;
+      line-height: 18px;
+      padding: 0;
+      cursor: pointer;
+    }
+
+    /* Output Area */
+    .status-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 14px;
+      border-radius: 9px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      margin-bottom: 14px;
+      font-size: 13px;
+      flex-wrap: wrap;
+    }
+    .progress-bar {
+      height: 7px;
+      background: #1e293b;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #3b82f6, #8b5cf6);
+      transition: width 0.35s ease;
+    }
+    .image-gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 14px;
+    }
+    .img-card {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .img-card img {
+      width: 100%;
+      max-height: 440px;
+      object-fit: contain;
+      background: #050811;
+      display: block;
+      cursor: zoom-in;
+    }
+    .img-meta {
+      padding: 9px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+    }
+    .video-box {
+      background: #050811;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .video-box video {
+      width: 100%;
+      max-height: 560px;
+      display: block;
+      background: #000;
+    }
+    .empty-placeholder {
+      padding: 56px 20px;
+      text-align: center;
+      color: var(--muted);
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+      font-size: 13.5px;
+    }
+    details.debug-box {
+      margin-top: 14px;
+      background: #090d16;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 13px;
+    }
+    details.debug-box summary {
+      cursor: pointer;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #94a3b8;
+    }
+    pre.code-block {
+      margin: 10px 0 0;
+      padding: 10px;
+      background: #050811;
+      border-radius: 7px;
+      overflow-x: auto;
+      font-size: 11.5px;
+      color: #cbd5e1;
+      max-height: 320px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    /* Table */
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    th { color: var(--muted); font-weight: 600; background: #0f172a; }
+    tr:hover td { background: rgba(30, 41, 59, 0.35); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.88);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 9999;
+      padding: 24px;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img { max-width: 96vw; max-height: 94vh; border-radius: 8px; box-shadow: 0 12px 40px rgba(0,0,0,0.7); }
+
+    .toast {
+      position: fixed;
+      bottom: 22px;
+      right: 22px;
+      background: #1e293b;
+      border: 1px solid #3b82f6;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 9px;
+      font-size: 13px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+      display: none;
+      z-index: 10000;
+    }
+  </style>
+</head>
+<body>
+<div class="container">
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">F</div>
+      <div>
+        <div class="brand-title">Flow 图片 & 视频生成全协议测试控制台</div>
+        <div class="brand-sub">
+          <span>局域网共享访问地址：</span>
+          <span id="lanUrlList">加载中...</span>
+        </div>
+      </div>
+    </div>
+    <div class="target-controls">
+      <select id="targetSelect" title="选择请求发往的网关">
+        <option value="cloud">☁️ 云端统一集群网关 (Mac + Win 双机调度)</option>
+        <option value="local">💻 本机 Mac 节点直连</option>
+        <option value="custom">🔧 自定义接口地址</option>
+      </select>
+      <input type="text" id="customBaseUrl" placeholder="https://example.com" style="display:none; width:210px;" />
+      <input type="password" id="customApiKey" placeholder="API Key (留空使用默认内置测试 Key)" style="width:240px;" />
+      <button class="btn btn-ghost" id="btnPingModels" onclick="pingGatewayModels()">⚡ 测速与模型自检</button>
+      <a class="btn btn-ghost" href="/docs?lang=zh" target="_blank" rel="noopener" style="text-decoration:none;">📘 中文文档</a>
+      <a class="btn btn-ghost" href="/docs?lang=en" target="_blank" rel="noopener" style="text-decoration:none;">📘 EN Docs</a>
+    </div>
+  </header>
+
+  <!-- Live Cluster Dashboard -->
+  <section class="cluster-bar">
+    <div class="cluster-header">
+      <div class="cluster-title">
+        <span>🖥️ 集群浏览器槽位与实时 Flow 积分看板</span>
+        <span id="clusterNodesSummary" class="muted" style="font-weight:400; color:var(--muted);">正在同步共享数据库...</span>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button class="btn btn-ghost" style="padding:4px 10px; font-size:12px;" onclick="refreshClusterState(true)">↻ 刷新状态</button>
+      </div>
+    </div>
+    <div id="clusterSlotsGrid" class="slots-grid"></div>
+  </section>
+
+  <!-- Navigation Tabs -->
+  <nav class="tabs">
+    <button class="tab-btn active" data-tab="tab-image" onclick="switchTab('tab-image')">🖼️ 图片生成测试 (Nano Banana 3 / 2.1 / Lite / Pro)</button>
+    <button class="tab-btn" data-tab="tab-video" onclick="switchTab('tab-video')">🎬 视频生成测试 (文生 / 首尾帧 / 多参考图)</button>
+    <button class="tab-btn" data-tab="tab-jobs" onclick="switchTab('tab-jobs')">🔍 任务 ID 查询 & 集群历史任务</button>
+  </nav>
+
+  <!-- ================= TAB 1: IMAGE GENERATION ================= -->
+  <div id="tab-image" class="tab-pane active">
+    <div class="workspace">
+      <div class="card">
+        <h3 class="card-title">
+          <span>🖼️ 图片生成参数</span>
+          <span class="badge badge-ok">消耗 0 积分</span>
+        </h3>
+
+        <div class="field">
+          <label>
+            <span>选择生图模型（Gemini 官方模型 ID）</span>
+          </label>
+          <select id="imgModel" onchange="onImageModelChange()"></select>
+        </div>
+
+        <div class="field">
+          <label><span>调用协议格式（兼容不同下游测试）</span></label>
+          <select id="imgProtocol">
+            <option value="openai_sync">OpenAI / a6api 同步接口 (POST /v1/images/generations & edits)</option>
+            <option value="a6api_async">a6api 异步轮询接口 (POST /v1/images/generations/async)</option>
+            <option value="gemini_native">Gemini 官方原生接口 (POST /v1beta/models/{model}:generateContent)</option>
+            <option value="openai_chat">OpenAI Chat 对话生图 (POST /v1/chat/completions)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>
+            <span>画幅比例 (<span id="imgAspectCount">14</span> 种可选)</span>
+            <span id="imgAspectCurrent" class="mono" style="color:#60a5fa;">1:1</span>
+          </label>
+          <div id="imgAspectChips" class="chips"></div>
+        </div>
+
+        <div class="row-2 field" id="imgNano3AdvancedRow" style="display:none;">
+          <div>
+            <label><span>分辨率档位 (Nano Banana 3 专属)</span></label>
+            <select id="imgSizeTier">
+              <option value="" selected>默认 (页面默认 2K)</option>
+              <option value="2K">2K 超清原图</option>
+              <option value="1K">1K 快速出图 (独立每日配额池)</option>
+            </select>
+          </div>
+          <div>
+            <label><span>思考深度 Thinking Level</span></label>
+            <select id="imgThinkingLevel">
+              <option value="" selected>默认 (Medium 均衡)</option>
+              <option value="low">Low (极速低延迟)</option>
+              <option value="medium">Medium (均衡深度)</option>
+              <option value="high">High (深度构图与排版)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="row-2 field">
+          <div>
+            <label><span>生成张数 (1 ~ 4)</span></label>
+            <select id="imgCount">
+              <option value="1" selected>1 张</option>
+              <option value="2">2 张</option>
+              <option value="3">3 张</option>
+              <option value="4">4 张</option>
+            </select>
+          </div>
+          <div>
+            <label><span>OpenAI 返回格式</span></label>
+            <select id="imgRespFmt">
+              <option value="url" selected>url (云端 24h 缓存直链)</option>
+              <option value="b64_json">b64_json (内联 Base64)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>
+            <span>参考图上传（可选，上传后自动走图生图 / 修图）</span>
+            <span id="imgRefClear" style="color:#60a5fa; cursor:pointer; display:none;" onclick="clearImgRefs()">清空参考图</span>
+          </label>
+          <div class="dropzone" id="imgDropzone" onclick="document.getElementById('imgFileInput').click()">
+            <span id="imgRefLimitHint">点击或拖拽参考图到此处（当前模型最多 14 张，支持 PNG / JPG / WEBP）</span>
+            <input type="file" id="imgFileInput" accept="image/*" multiple style="display:none;" onchange="handleImgFiles(this.files)" />
+          </div>
+          <div id="imgThumbs" class="thumbs"></div>
+        </div>
+
+        <div class="field">
+          <label>
+            <span>图片提示词 (Prompt)</span>
+          </label>
+          <div class="chips" style="margin-bottom:7px;">
+            <span class="preset-chip" onclick="fillImgPreset('极简主义工作室摄影：木质桌面上摆放一杯冒着热气的抹茶拿铁与翻开的精装书，柔和晨光，8K超清细节')">☕ 极简静物摄影</span>
+            <span class="preset-chip" onclick="fillImgPreset('赛博朋克雨夜东京霓虹街头全景插画，潮湿地面反射彩色霓虹招牌，电影级光影构图')">🌃 赛博霓虹街景</span>
+            <span class="preset-chip" onclick="fillImgPreset('精品咖啡馆菜单海报设计，顶部醒目英文标题 \"MORNING BREW\"，手绘水彩插画搭配现代排版')">📰 Pro 文字海报排版</span>
+          </div>
+          <textarea id="imgPrompt" placeholder="输入画面描述提示词（支持中文或英文）...">极简主义工作室摄影：木质桌面上摆放一杯冒着热气的抹茶拿铁与翻开的精装书，柔和晨光，8K超清细节</textarea>
+        </div>
+
+        <button class="btn btn-lg" id="btnGenImage" onclick="submitImageTest()">🚀 开始生成图片</button>
+      </div>
+
+      <!-- Image Result Card -->
+      <div class="card">
+        <h3 class="card-title">
+          <span>生成结果与协议报文</span>
+          <span id="imgTimer" class="mono" style="color:var(--muted);"></span>
+        </h3>
+
+        <div id="imgStatusBanner" class="status-banner" style="display:none;"></div>
+        <div id="imgOutputBox">
+          <div class="empty-placeholder">在左侧选择模型与协议，点击「开始生成图片」查看真实高清成片与接口报文</div>
+        </div>
+
+        <details class="debug-box" id="imgDebugDetails">
+          <summary>查看等价 cURL 命令 & 原始请求 / 响应 JSON</summary>
+          <div style="margin-top:8px; font-size:12px; color:#94a3b8;">等价 cURL：</div>
+          <pre class="code-block" id="imgCurlPre">尚未发送请求</pre>
+          <div style="margin-top:8px; font-size:12px; color:#94a3b8;">响应 JSON（Base64 字段已自动截断展示）：</div>
+          <pre class="code-block" id="imgJsonPre">尚未收到响应</pre>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= TAB 2: VIDEO GENERATION ================= -->
+  <div id="tab-video" class="tab-pane">
+    <div class="workspace">
+      <div class="card">
+        <h3 class="card-title">
+          <span>🎬 视频生成参数</span>
+          <span class="badge badge-warn">异步轮询 + 自动去水印</span>
+        </h3>
+
+        <div class="field">
+          <label><span>选择视频模型（含官方 Veo 与 Gemini Omni 映射名）</span></label>
+          <select id="vidModel" onchange="onVideoModelOrModeChange()"></select>
+        </div>
+
+        <div class="field">
+          <label><span>调用协议格式</span></label>
+          <select id="vidProtocol">
+            <option value="openai_v1_videos" selected>OpenAI / a6api 统一视频接口 (POST /v1/videos)</option>
+            <option value="a6api_singular">a6api 旧版单数接口 (POST /v1/video/generations)</option>
+            <option value="sub2api_plural">Sub2API 复数兼容接口 (POST /v1/videos/generations)</option>
+            <option value="gemini_native">Gemini 官方原生接口 (:predictLongRunning -> /v1beta/operations)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label><span>生成模式</span></label>
+          <div class="chips" id="vidModeChips">
+            <span class="chip active" data-mode="t2v" onclick="setVideoMode('t2v')">✨ 文生视频 (T2V)</span>
+            <span class="chip" data-mode="frames" onclick="setVideoMode('frames')">🎞️ 首尾帧插值 (Frames)</span>
+            <span class="chip" data-mode="ingredients" onclick="setVideoMode('ingredients')">🧩 多参考图一致性 (1~7张)</span>
+          </div>
+        </div>
+
+        <!-- Frames Mode Uploads -->
+        <div id="vidFramesBox" class="field" style="display:none;">
+          <div class="row-2">
+            <div>
+              <label><span>首帧图片 (必填)</span><span id="clearFirstFrame" style="color:#60a5fa;cursor:pointer;display:none;" onclick="setFrameImg('first', null)">清除</span></label>
+              <div class="dropzone" onclick="document.getElementById('firstFrameInput').click()">
+                上传首帧图
+                <input type="file" id="firstFrameInput" accept="image/*" style="display:none;" onchange="handleFrameFile('first', this.files)" />
+              </div>
+              <div id="firstFrameThumb" class="thumbs"></div>
+            </div>
+            <div>
+              <label><span>尾帧图片 (可选, ≤10s)</span><span id="clearLastFrame" style="color:#60a5fa;cursor:pointer;display:none;" onclick="setFrameImg('last', null)">清除</span></label>
+              <div class="dropzone" onclick="document.getElementById('lastFrameInput').click()">
+                上传尾帧图
+                <input type="file" id="lastFrameInput" accept="image/*" style="display:none;" onchange="handleFrameFile('last', this.files)" />
+              </div>
+              <div id="lastFrameThumb" class="thumbs"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Ingredients Mode Uploads -->
+        <div id="vidIngredientsBox" class="field" style="display:none;">
+          <label>
+            <span>多参考图上传（最多 7 张，角色/场景设定一致性）</span>
+            <span id="clearVidRefs" style="color:#60a5fa;cursor:pointer;display:none;" onclick="clearVidRefImgs()">清空</span>
+          </label>
+          <div class="dropzone" onclick="document.getElementById('vidRefsInput').click()">
+            点击或拖拽上传 1 ~ 7 张参考图
+            <input type="file" id="vidRefsInput" accept="image/*" multiple style="display:none;" onchange="handleVidRefFiles(this.files)" />
+          </div>
+          <div id="vidRefThumbs" class="thumbs"></div>
+        </div>
+
+        <div class="row-2 field" id="imgNano3AdvancedRow" style="display:none;">
+          <div>
+            <label><span>分辨率档位 (Nano Banana 3 专属)</span></label>
+            <select id="imgSizeTier">
+              <option value="" selected>默认 (页面默认 2K)</option>
+              <option value="2K">2K 超清原图</option>
+              <option value="1K">1K 快速出图 (独立每日配额池)</option>
+            </select>
+          </div>
+          <div>
+            <label><span>思考深度 Thinking Level</span></label>
+            <select id="imgThinkingLevel">
+              <option value="" selected>默认 (Medium 均衡)</option>
+              <option value="low">Low (极速低延迟)</option>
+              <option value="medium">Medium (均衡深度)</option>
+              <option value="high">High (深度构图与排版)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="row-2 field">
+          <div>
+            <label><span>画幅比例</span></label>
+            <select id="vidAspect">
+              <option value="16:9" selected>16:9 横屏 (1280×720)</option>
+              <option value="9:16">9:16 竖屏 (720×1280)</option>
+            </select>
+          </div>
+          <div>
+            <label><span>清晰度</span></label>
+            <select id="vidRes">
+              <option value="720p" selected>720p 高清 (推荐)</option>
+              <option value="360p">360p 预览</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>
+            <span>视频时长：<strong id="vidDurLabel" style="color:#60a5fa;">5 秒</strong></span>
+            <span id="vidDurHint" style="font-size:11.5px; color:var(--muted);">支持 3 ~ 15 秒整数</span>
+          </label>
+          <input type="range" id="vidDuration" min="3" max="15" step="1" value="5" style="width:100%;" oninput="onDurationSlide()" />
+        </div>
+
+        <div class="field">
+          <label><span>视频提示词 (Prompt)</span></label>
+          <div class="chips" style="margin-bottom:7px;">
+            <span class="preset-chip" onclick="fillVidPreset('电影级航拍镜头：金色日落时分，一列复古蒸汽火车穿过白雪覆盖的阿尔卑斯山高架桥，蒸汽随风飘散，自然流畅运镜')">🚂 雪山日落蒸汽火车</span>
+            <span class="preset-chip" onclick="fillVidPreset('90年代日本手绘赛璐璐动画风格：微风吹过樱花盛开的校园天台，少女转身微笑，发丝随风轻扬，柔和暖色调光影')">🌸 90s 手绘动漫镜头</span>
+          </div>
+          <textarea id="vidPrompt" placeholder="输入镜头运动、主体动作、光影风格描述...">电影级航拍镜头：金色日落时分，一列复古蒸汽火车穿过白雪覆盖的阿尔卑斯山高架桥，蒸汽随风飘散，自然流畅运镜</textarea>
+        </div>
+
+        <button class="btn btn-lg" id="btnGenVideo" onclick="submitVideoTest()">🎬 提交视频生成任务</button>
+      </div>
+
+      <!-- Video Result Card -->
+      <div class="card">
+        <h3 class="card-title">
+          <span>实时任务进度与视频预览</span>
+          <span id="vidTimer" class="mono" style="color:var(--muted);"></span>
+        </h3>
+
+        <div id="vidStatusBanner" class="status-banner" style="display:none;"></div>
+        <div id="vidProgressWrap" class="progress-bar" style="display:none;">
+          <div id="vidProgressFill" class="progress-fill"></div>
+        </div>
+
+        <div id="vidOutputBox">
+          <div class="empty-placeholder">提交视频任务后，此处将每 4 秒自动轮询云端/节点状态，完成后直接内嵌播放去水印 MP4</div>
+        </div>
+
+        <details class="debug-box" id="vidDebugDetails">
+          <summary>查看等价 cURL 命令 & 提交 / 轮询 JSON 报文</summary>
+          <div style="margin-top:8px; font-size:12px; color:#94a3b8;">等价 cURL：</div>
+          <pre class="code-block" id="vidCurlPre">尚未提交任务</pre>
+          <div style="margin-top:8px; font-size:12px; color:#94a3b8;">最新响应 JSON：</div>
+          <pre class="code-block" id="vidJsonPre">尚未收到响应</pre>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= TAB 3: JOB LOOKUP & HISTORY ================= -->
+  <div id="tab-jobs" class="tab-pane">
+    <div class="card" style="margin-bottom:18px;">
+      <h3 class="card-title"><span>🔍 按任务 ID 查询状态 & 在线播放视频</span></h3>
+      <div style="display:flex; gap:10px; flex-wrap:wrap;">
+        <input type="text" id="lookupJobId" placeholder="粘贴任意任务 ID，例如 flow-mac-7a64169bf865419a97e8068bd31232a8 或 flow-win-..." style="flex:1; min-width:280px;" />
+        <button class="btn" onclick="lookupExistingJob()">查询并加载视频</button>
+      </div>
+      <div id="lookupResultBox" style="margin-top:14px; display:none;"></div>
+    </div>
+
+    <div class="card">
+      <h3 class="card-title">
+        <span>📊 局域网共享数据库最近 25 条跨机视频任务 (Mac + Windows)</span>
+        <button class="btn btn-ghost" style="padding:5px 11px; font-size:12px;" onclick="refreshClusterState(true)">↻ 刷新列表</button>
+      </h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>任务 ID</th>
+              <th>执行节点 / 窗口</th>
+              <th>模型 / 规格</th>
+              <th>状态</th>
+              <th>耗时拆解</th>
+              <th>创建时间</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="recentJobsTbody">
+            <tr><td colspan="7" style="text-align:center; color:var(--muted);">正在加载任务记录...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Lightbox -->
+<div id="lightbox" class="lightbox" onclick="this.classList.remove('open')">
+  <img id="lightboxImg" src="" alt="preview" />
+</div>
+<!-- Remote Node Diagnostics Modal -->
+<div id="diagModal" class="lightbox" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="card" style="width:min(980px, 95vw); max-height:90vh; overflow-y:auto; cursor:default;">
+    <div class="card-title">
+      <span id="diagModalTitle">🩺 节点远程实时日志与任务诊断</span>
+      <button class="btn btn-ghost" style="padding:4px 10px;font-size:12px;" onclick="document.getElementById('diagModal').classList.remove('open')">关闭 ✕</button>
+    </div>
+    <div id="diagModalBody"><div class="empty-placeholder">正在通过云端 frp 隧道拉取节点实时日志...</div></div>
+  </div>
+</div>
+<div id="toast" class="toast"></div>
+
+<script>
+  let META = null;
+  let selectedImgAspect = "1:1";
+  let selectedVidMode = "t2v";
+  let imgRefDataUrls = [];
+  let firstFrameDataUrl = null;
+  let lastFrameDataUrl = null;
+  let vidRefDataUrls = [];
+  let activeVidPollTimer = null;
+  let activeVidStartTs = 0;
+
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.style.display = "block";
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.style.display = "none"; }, 2800);
+  }
+
+  function copyText(txt) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(() => showToast("已复制: " + txt));
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = txt;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      showToast("已复制: " + txt);
+    }
+  }
+
+  function switchTab(tabId) {
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tabId));
+    document.querySelectorAll(".tab-pane").forEach(p => p.classList.toggle("active", p.id === tabId));
+  }
+
+  function getTargetParams() {
+    return {
+      target: document.getElementById("targetSelect").value,
+      custom_base_url: document.getElementById("customBaseUrl").value.trim(),
+      custom_api_key: document.getElementById("customApiKey").value.trim(),
+    };
+  }
+
+  function buildMediaProxyUrl(apiPath, download = false) {
+    const t = getTargetParams();
+    const q = new URLSearchParams({
+      target: t.target,
+      path: apiPath,
+    });
+    if (t.custom_base_url) q.set("custom_base_url", t.custom_base_url);
+    if (t.custom_api_key) q.set("custom_api_key", t.custom_api_key);
+    if (download) q.set("download", "1");
+    return "api/console/media?" + q.toString();
+  }
+
+  function redactLargeBase64(obj) {
+    if (obj === null || obj === undefined) return obj;
+    if (typeof obj === "string") {
+      if (obj.length > 260 && (obj.startsWith("data:image/") || /^[A-Za-z0-9+/=\s]{260,}$/.test(obj))) {
+        return obj.slice(0, 64) + `... [已省略 ${obj.length} 字符 Base64]`;
+      }
+      return obj;
+    }
+    if (Array.isArray(obj)) return obj.map(redactLargeBase64);
+    if (typeof obj === "object") {
+      const out = {};
+      for (const [k, v] of Object.entries(obj)) out[k] = redactLargeBase64(v);
+      return out;
+    }
+    return obj;
+  }
+
+  function buildCurlPreview(method, apiPath, authStyle, bodyObj) {
+    const t = getTargetParams();
+    let base = "https://154.64.246.202";
+    if (META) {
+      if (t.target === "cloud" && META.targets.cloud.base_url) base = META.targets.cloud.base_url;
+      else if (t.target === "local" && META.targets.local.base_url) base = META.targets.local.base_url;
+      else if (t.target === "custom" && t.custom_base_url) base = t.custom_base_url;
+    }
+    const hdr = authStyle === "x-goog-api-key"
+      ? `-H "x-goog-api-key: $FLOW_API_KEY"`
+      : `-H "Authorization: Bearer $FLOW_API_KEY"`;
+    if (method === "GET") {
+      return `curl -sS "${base}${apiPath}" \\\n  ${hdr}`;
+    }
+    const prettyBody = JSON.stringify(redactLargeBase64(bodyObj), null, 2);
+    return `curl -sS -X POST "${base}${apiPath}" \\\n  ${hdr} \\\n  -H "Content-Type: application/json" \\\n  -d '${prettyBody}'`;
+  }
+
+  async function callApiProxy({ method = "GET", path, auth_style = "bearer", body = null, headers = {} }) {
+    const t = getTargetParams();
+    const res = await fetch("api/console/proxy", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        target: t.target,
+        custom_base_url: t.custom_base_url,
+        custom_api_key: t.custom_api_key,
+        method,
+        path,
+        auth_style,
+        headers,
+        body,
+      }),
+    });
+    return await res.json();
+  }
+
+  document.getElementById("targetSelect").addEventListener("change", (e) => {
+    document.getElementById("customBaseUrl").style.display = e.target.value === "custom" ? "inline-block" : "none";
+  });
+
+  async function pingGatewayModels() {
+    const btn = document.getElementById("btnPingModels");
+    btn.disabled = true;
+    btn.textContent = "检测中...";
+    try {
+      const r = await callApiProxy({ method: "GET", path: "/v1/models" });
+      if (r.ok && r.response_json) {
+        const cnt = (r.response_json.data || r.response_json.models || []).length;
+        showToast(`✅ 网关连接正常 (${r.status_code}, ${r.elapsed_ms}ms)，可用模型 ${cnt} 个`);
+      } else {
+        const msg = (r.response_json && r.response_json.error && r.response_json.error.message) || r.error || r.response_text || `HTTP ${r.status_code}`;
+        showToast(`❌ 连接返回异常 (${r.status_code}): ${msg}`);
+      }
+    } catch (err) {
+      showToast("❌ 请求异常: " + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "⚡ 测速与模型自检";
+    }
+  }
+
+  async function initConsole() {
+    const res = await fetch("api/console/meta");
+    META = await res.json();
+
+    // LAN URLs
+    const lanSpan = document.getElementById("lanUrlList");
+    lanSpan.innerHTML = (META.lan_urls || []).map(u =>
+      `<span class="lan-pill" onclick="copyText('${u}')" title="点击复制局域网访问链接">${u} 📋</span>`
+    ).join(" ");
+
+    const sel = document.getElementById("targetSelect");
+    if (META.targets.cloud.base_url) {
+      sel.options[0].text = `☁️ ${META.targets.cloud.label}`;
+    }
+    if (META.targets.local.base_url) {
+      sel.options[1].text = `💻 ${META.targets.local.label}`;
+    }
+    sel.value = META.default_target || "cloud";
+
+    // Populate image models
+    const imgSel = document.getElementById("imgModel");
+    imgSel.innerHTML = META.image_models.map(m =>
+      `<option value="${m.id}">${m.id}  (Flow: 🍌 ${m.flow_label})</option>`
+    ).join("");
+    onImageModelChange();
+
+    // Populate video models
+    const vidSel = document.getElementById("vidModel");
+    vidSel.innerHTML = META.video_models.map(m =>
+      `<option value="${m.id}">${m.label}</option>`
+    ).join("");
+    onVideoModelOrModeChange();
+
+    setupDragDrop("imgDropzone", handleImgFiles);
+    refreshClusterState(false);
+    setInterval(() => refreshClusterState(false), 12000);
+  }
+
+  function setupDragDrop(elemId, handlerFn) {
+    const dz = document.getElementById(elemId);
+    if (!dz) return;
+    ["dragenter", "dragover"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add("dragover"); }));
+    ["dragleave", "drop"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove("dragover"); }));
+    dz.addEventListener("drop", e => {
+      if (e.dataTransfer && e.dataTransfer.files) handlerFn(e.dataTransfer.files);
+    });
+  }
+
+  async function refreshClusterState(manual) {
+    try {
+      const res = await fetch("api/console/cluster");
+      const data = await res.json();
+      const sumEl = document.getElementById("clusterNodesSummary");
+      const grid = document.getElementById("clusterSlotsGrid");
+      if (!data.enabled) {
+        sumEl.textContent = "单机模式（未配置共享数据库）";
+        grid.innerHTML = "";
+        return;
+      }
+      if (data.error) {
+        sumEl.textContent = "读取集群状态异常: " + data.error;
+        return;
+      }
+      const nodeBadges = (data.nodes || []).map(n =>
+        n.online
+          ? `<span class="badge badge-ok" style="cursor:pointer;" title="点击查看 ${escapeHtml(n.node_id.toUpperCase())} 节点实时日志与本地任务" onclick="openNodeDiagnostics('${escapeHtml(n.node_id)}')">● ${escapeHtml(n.node_id.toUpperCase())} 在线 (查日志)</span>`
+          : `<span class="badge badge-err">○ ${escapeHtml(n.node_id.toUpperCase())} 离线</span>`
+      ).join(" ");
+      const activeCount = (data.profiles || []).filter(p => p.schedulable).length;
+      sumEl.innerHTML = `${nodeBadges} <span style="margin-left:6px;">当前可调度浏览器槽位：<strong>${activeCount}</strong> 个</span>`;
+
+      grid.innerHTML = (data.profiles || []).map(p => {
+        const q = p.quota || {};
+        const rem = q.remaining !== undefined ? q.remaining : 1050;
+        const tot = q.total || 1050;
+        const pct = Math.max(0, Math.min(100, Math.round((rem / tot) * 100)));
+        let stBadge = `<span class="badge badge-off">已停用</span>`;
+        if (!p.node_online) stBadge = `<span class="badge badge-err">节点离线</span>`;
+        else if (p.schedulable && p.cooldown_remaining_s > 0) stBadge = `<span class="badge badge-warn">冷却 ${Math.ceil(p.cooldown_remaining_s)}s</span>`;
+        else if (p.schedulable) stBadge = `<span class="badge badge-ok">可调度</span>`;
+        return `
+          <div class="slot-card">
+            <div class="slot-top">
+              <span>${escapeHtml(p.name || ("Flow " + p.profile_id))}</span>
+              ${stBadge}
+            </div>
+            <div style="display:flex; justify-content:space-between; color:var(--muted);">
+              <span>节点: ${p.node_id.toUpperCase()} / #${p.profile_id}</span>
+              <span>积分: <strong style="color:#e2e8f0;">${rem}</strong>/${tot}</span>
+            </div>
+            <div class="quota-track"><div class="quota-fill" style="width:${pct}%;"></div></div>
+          </div>
+        `;
+      }).join("");
+
+      renderRecentJobsTable(data.recent_jobs || []);
+      if (manual) showToast("已刷新集群槽位与最近任务");
+    } catch (e) {
+      if (manual) showToast("刷新失败: " + e.message);
+    }
+  }
+
+  function renderRecentJobsTable(jobs) {
+    const tbody = document.getElementById("recentJobsTbody");
+    if (!jobs.length) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);">暂无集群任务记录</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = jobs.map(j => {
+      let badge = `<span class="badge badge-warn">${escapeHtml(j.status)} (${j.progress}%)</span>`;
+      if (j.status === "done" || j.status === "completed") badge = `<span class="badge badge-ok">已完成 (100%)</span>`;
+      else if (j.status === "failed" || j.status === "download_failed") badge = `<span class="badge badge-err">失败</span>`;
+
+      const t = j.timings || {};
+      const timingParts = [];
+      if (t.total_s !== undefined) timingParts.push(`总 ${Math.round(t.total_s)}s`);
+      if (t.upload_s) timingParts.push(`传图 ${Math.round(t.upload_s)}s`);
+      if (t.cloud_generate_s) timingParts.push(`生成 ${Math.round(t.cloud_generate_s)}s`);
+      if (t.download_s) timingParts.push(`下载 ${Math.round(t.download_s)}s`);
+      const dt = new Date((j.created_at || 0) * 1000).toLocaleString("zh-CN", { hour12: false });
+
+      return `
+        <tr>
+          <td class="mono" title="${escapeHtml(j.prompt || '')}">${escapeHtml(j.job_id)}</td>
+          <td><span class="badge badge-off">${escapeHtml(j.node_id.toUpperCase())} #${j.profile_id}</span></td>
+          <td>${escapeHtml(j.model)} <span style="color:var(--muted);">(${j.aspect_ratio || '16:9'}, ${j.duration || '-'}s)</span></td>
+          <td>${badge}</td>
+          <td style="color:var(--muted); font-size:11.5px;">${timingParts.join(" · ") || "-"}</td>
+          <td style="color:var(--muted); font-size:11.5px;">${dt}</td>
+          <td>
+            <button class="btn btn-ghost" style="padding:4px 9px; font-size:11.5px;" onclick="inspectJobInLookup('${j.job_id}')">
+              ${j.status === 'done' ? '▶ 播放 / 详情' : '查看详情'}
+            </button>
+          </td>
+        </tr>
+      `;
+    }).join("");
+  }
+
+  function escapeHtml(s) {
+    return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  /* ================= IMAGE TAB LOGIC ================= */
+  function getCurrentImgMaxRefs() {
+    const modelId = document.getElementById("imgModel").value;
+    const found = (META.image_models || []).find(m => m.id === modelId);
+    return (found && found.max_references) ? found.max_references : 10;
+  }
+
+  function onImageModelChange() {
+    const modelId = document.getElementById("imgModel").value;
+    const found = (META.image_models || []).find(m => m.id === modelId) || { aspects: ["1:1", "16:9", "9:16", "4:3", "3:4"], max_references: 10, image_sizes: [], thinking_levels: [] };
+    if (!found.aspects.includes(selectedImgAspect)) selectedImgAspect = "1:1";
+    document.getElementById("imgAspectCount").textContent = found.aspects.length;
+    document.getElementById("imgAspectCurrent").textContent = selectedImgAspect;
+    document.getElementById("imgAspectChips").innerHTML = found.aspects.map(a =>
+      `<span class="chip ${a === selectedImgAspect ? 'active' : ''}" onclick="selectImgAspect('${a}')">${a}</span>`
+    ).join("");
+    const hasAdv = (found.image_sizes && found.image_sizes.length) || (found.thinking_levels && found.thinking_levels.length);
+    const advRow = document.getElementById("imgNano3AdvancedRow");
+    if (advRow) advRow.style.display = hasAdv ? "grid" : "none";
+    const maxRefs = found.max_references || 10;
+    const hintEl = document.getElementById("imgRefLimitHint");
+    if (hintEl) hintEl.textContent = `点击或拖拽参考图到此处（当前模型最多 ${maxRefs} 张，支持 PNG / JPG / WEBP）`;
+  }
+
+  function selectImgAspect(a) {
+    selectedImgAspect = a;
+    onImageModelChange();
+  }
+
+  function fillImgPreset(txt) {
+    document.getElementById("imgPrompt").value = txt;
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function handleImgFiles(fileList) {
+    const maxRefs = getCurrentImgMaxRefs();
+    for (const f of Array.from(fileList || [])) {
+      if (imgRefDataUrls.length >= maxRefs) { showToast(`当前模型最多上传 ${maxRefs} 张参考图`); break; }
+      const durl = await readFileAsDataUrl(f);
+      imgRefDataUrls.push({ name: f.name, dataUrl: durl });
+    }
+    document.getElementById("imgFileInput").value = "";
+    renderImgThumbs();
+  }
+
+  function renderImgThumbs() {
+    document.getElementById("imgRefClear").style.display = imgRefDataUrls.length ? "inline" : "none";
+    document.getElementById("imgThumbs").innerHTML = imgRefDataUrls.map((it, idx) => `
+      <div class="thumb-item" title="${escapeHtml(it.name)}">
+        <img src="${it.dataUrl}" />
+        <button class="thumb-del" onclick="removeImgRef(${idx})">×</button>
+      </div>
+    `).join("");
+  }
+  function removeImgRef(i) { imgRefDataUrls.splice(i, 1); renderImgThumbs(); }
+  function clearImgRefs() { imgRefDataUrls = []; renderImgThumbs(); }
+
+  function parseDataUrl(durl) {
+    const m = /^data:([^;]+);base64,(.+)$/s.exec(durl);
+    return m ? { mimeType: m[1], data: m[2] } : { mimeType: "image/png", data: durl };
+  }
+
+  function normalizeDisplayImageSrc(rawUrl) {
+    if (!rawUrl) return "";
+    if (rawUrl.startsWith("data:")) return rawUrl;
+    try {
+      const u = new URL(rawUrl, window.location.origin);
+      if (u.pathname.includes("/images/files/")) {
+        return buildMediaProxyUrl(u.pathname, false);
+      }
+    } catch (_) {}
+    return rawUrl;
+  }
+
+  function extractGeneratedImages(respJson) {
+    const out = [];
+    if (!respJson || typeof respJson !== "object") return out;
+
+    // 1. OpenAI / a6api sync or async (`data: [{url, b64_json}]` or `result.data`)
+    const dataArr = Array.isArray(respJson.data) ? respJson.data : (respJson.result && Array.isArray(respJson.result.data) ? respJson.result.data : null);
+    if (dataArr) {
+      for (const item of dataArr) {
+        if (item.b64_json) out.push({ src: `data:image/png;base64,${item.b64_json}`, rawUrl: null });
+        else if (item.url) out.push({ src: normalizeDisplayImageSrc(item.url), rawUrl: item.url });
+      }
+    }
+    // 2. Gemini native (`candidates[].content.parts[].inlineData`)
+    if (Array.isArray(respJson.candidates)) {
+      for (const cand of respJson.candidates) {
+        const parts = (cand.content && cand.content.parts) || [];
+        for (const p of parts) {
+          const inl = p.inlineData || p.inline_data;
+          if (inl && inl.data) {
+            out.push({ src: `data:${inl.mimeType || inl.mime_type || 'image/png'};base64,${inl.data}`, rawUrl: null });
+          }
+        }
+      }
+    }
+    // 3. Chat Completions markdown `![...](url_or_data)`
+    if (!out.length && Array.isArray(respJson.choices)) {
+      for (const ch of respJson.choices) {
+        const content = (ch.message && ch.message.content) || "";
+        if (typeof content === "string") {
+          const re = /!\[[^\]]*\]\(([^)]+)\)/g;
+          let m;
+          while ((m = re.exec(content)) !== null) {
+            out.push({ src: normalizeDisplayImageSrc(m[1]), rawUrl: m[1] });
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  async function submitImageTest() {
+    const prompt = document.getElementById("imgPrompt").value.trim();
+    if (!prompt) { showToast("请输入图片提示词"); return; }
+
+    const model = document.getElementById("imgModel").value;
+    const proto = document.getElementById("imgProtocol").value;
+    const count = parseInt(document.getElementById("imgCount").value, 10) || 1;
+    const respFmt = document.getElementById("imgRespFmt").value;
+    const hasRefs = imgRefDataUrls.length > 0;
+    const maxRefs = getCurrentImgMaxRefs();
+    if (imgRefDataUrls.length > maxRefs) {
+      showToast(`模型 ${model} 最多支持 ${maxRefs} 张参考图（当前已选 ${imgRefDataUrls.length} 张）`);
+      return;
+    }
+    const foundMeta = (META.image_models || []).find(m => m.id === model) || {};
+    const supportsAdv = Boolean((foundMeta.image_sizes || []).length);
+    const imgSize = supportsAdv ? (document.getElementById("imgSizeTier").value || "") : "";
+    const thinkLvl = supportsAdv ? (document.getElementById("imgThinkingLevel").value || "") : "";
+
+    let apiPath = "/v1/images/generations";
+    let authStyle = "bearer";
+    let reqBody = {};
+
+    if (proto === "openai_sync" || proto === "a6api_async") {
+      if (proto === "openai_sync") {
+        apiPath = hasRefs ? "/v1/images/edits" : "/v1/images/generations";
+      } else {
+        apiPath = hasRefs ? "/v1/images/edits/async" : "/v1/images/generations/async";
+      }
+      reqBody = {
+        model,
+        prompt,
+        aspect_ratio: selectedImgAspect,
+        n: count,
+        response_format: respFmt,
+      };
+      if (imgSize) reqBody.image_size = imgSize;
+      if (thinkLvl) reqBody.thinking_level = thinkLvl;
+      if (hasRefs) reqBody.images = imgRefDataUrls.map(x => x.dataUrl);
+    } else if (proto === "gemini_native") {
+      apiPath = `/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      authStyle = "x-goog-api-key";
+      const parts = [{ text: prompt }];
+      for (const r of imgRefDataUrls) {
+        parts.push({ inlineData: parseDataUrl(r.dataUrl) });
+      }
+      const imageConfig = { aspectRatio: selectedImgAspect };
+      if (imgSize) imageConfig.imageSize = imgSize;
+      reqBody = {
+        contents: [{ role: "user", parts }],
+        generationConfig: {
+          responseModalities: ["IMAGE"],
+          candidateCount: count,
+          imageConfig,
+        },
+      };
+      if (thinkLvl) reqBody.generationConfig.thinkingConfig = { thinkingLevel: thinkLvl.toUpperCase() };
+    } else if (proto === "openai_chat") {
+      apiPath = "/v1/chat/completions";
+      const contentArr = [{ type: "text", text: prompt }];
+      for (const r of imgRefDataUrls) {
+        contentArr.push({ type: "image_url", image_url: { url: r.dataUrl } });
+      }
+      const imageCfg = { aspect_ratio: selectedImgAspect };
+      if (imgSize) imageCfg.image_size = imgSize;
+      const googleCfg = { image_config: imageCfg };
+      if (thinkLvl) googleCfg.thinking_config = { thinking_level: thinkLvl };
+      reqBody = {
+        model,
+        messages: [{ role: "user", content: hasRefs ? contentArr : prompt }],
+        google: googleCfg,
+      };
+    }
+
+    document.getElementById("imgCurlPre").textContent = buildCurlPreview("POST", apiPath, authStyle, reqBody);
+    const btn = document.getElementById("btnGenImage");
+    const banner = document.getElementById("imgStatusBanner");
+    const outBox = document.getElementById("imgOutputBox");
+    const timerEl = document.getElementById("imgTimer");
+
+    btn.disabled = true;
+    const t0 = Date.now();
+    const tick = setInterval(() => {
+      timerEl.textContent = `耗时 ${((Date.now() - t0) / 1000).toFixed(1)}s`;
+    }, 200);
+
+    banner.style.display = "flex";
+    banner.innerHTML = `<span>⏳ 正在通过 <strong>${escapeHtml(proto)}</strong> 调用 <strong>${escapeHtml(model)}</strong> (${selectedImgAspect})...</span><span class="badge badge-warn">生成中</span>`;
+    outBox.innerHTML = `<div class="empty-placeholder">浏览器正在 Google Flow 页面执行拟人输入与原图渲染（通常约 25 ~ 55 秒）...</div>`;
+
+    try {
+      let res = await callApiProxy({ method: "POST", path: apiPath, auth_style: authStyle, body: reqBody });
+      document.getElementById("imgJsonPre").textContent = JSON.stringify(redactLargeBase64(res.response_json || res), null, 2);
+
+      // If async image task, poll `/v1/images/tasks/{id}` until completed/failed
+      if (proto === "a6api_async" && res.ok && res.response_json && res.response_json.id) {
+        const taskId = res.response_json.id;
+        while (true) {
+          banner.innerHTML = `<span>🔄 异步生图任务 <span class="mono">${escapeHtml(taskId)}</span> 正在处理...</span><span class="badge badge-warn">轮询中</span>`;
+          await new Promise(r => setTimeout(r, 3500));
+          res = await callApiProxy({ method: "GET", path: `/v1/images/tasks/${encodeURIComponent(taskId)}` });
+          document.getElementById("imgJsonPre").textContent = JSON.stringify(redactLargeBase64(res.response_json || res), null, 2);
+          const st = res.response_json && res.response_json.status;
+          if (st === "completed" || st === "succeeded" || st === "done") break;
+          if (st === "failed" || !res.ok) break;
+        }
+      }
+
+      const elapsedS = ((Date.now() - t0) / 1000).toFixed(1);
+      const imgs = extractGeneratedImages(res.response_json);
+      if (res.ok && imgs.length > 0) {
+        banner.innerHTML = `<span>✅ 成功生成 <strong>${imgs.length}</strong> 张高清原图（总耗时 ${elapsedS}s）</span><span class="badge badge-ok">HTTP ${res.status_code}</span>`;
+        outBox.innerHTML = `<div class="image-gallery">${imgs.map((im, i) => `
+          <div class="img-card">
+            <img src="${im.src}" alt="generated-${i}" onclick="openLightbox(this.src)" onload="const s=this.parentElement.querySelector('.dim-label'); if(s) s.textContent = this.naturalWidth + ' × ' + this.naturalHeight + ' px';" />
+            <div class="img-meta">
+              <span class="dim-label mono">读取尺寸中...</span>
+              <div style="display:flex; gap:8px;">
+                ${im.rawUrl && !im.rawUrl.startsWith('data:') ? `<a href="${escapeHtml(im.rawUrl)}" target="_blank" style="color:#94a3b8;text-decoration:none;">源直链↗</a>` : ''}
+                <a href="${im.src}" download="flow_${model}_${Date.now()}_${i+1}.png" style="color:#60a5fa; font-weight:600; text-decoration:none;">⬇ 下载原图</a>
+              </div>
+            </div>
+          </div>
+        `).join("")}</div>`;
+      } else {
+        const errMsg = (res.response_json && res.response_json.error && (res.response_json.error.message || JSON.stringify(res.response_json.error))) || res.error || res.response_text || "未解析到图片结果";
+        banner.innerHTML = `<span>❌ 生图失败：${escapeHtml(errMsg)}</span><span class="badge badge-err">HTTP ${res.status_code}</span>`;
+        outBox.innerHTML = `<div class="empty-placeholder" style="color:#f87171;">${escapeHtml(errMsg)}（请展开下方 JSON 查看完整响应）</div>`;
+      }
+    } catch (err) {
+      banner.innerHTML = `<span>❌ 请求异常：${escapeHtml(err.message)}</span><span class="badge badge-err">ERROR</span>`;
+    } finally {
+      clearInterval(tick);
+      btn.disabled = false;
+    }
+  }
+
+  function openLightbox(src) {
+    document.getElementById("lightboxImg").src = src;
+    document.getElementById("lightbox").classList.add("open");
+  }
+
+  async function openNodeDiagnostics(nodeId) {
+    const modal = document.getElementById("diagModal");
+    const title = document.getElementById("diagModalTitle");
+    const body = document.getElementById("diagModalBody");
+    title.textContent = `🩺 节点 [${nodeId.toUpperCase()}] 穿透实时日志与本地任务诊断`;
+    body.innerHTML = `<div class="empty-placeholder">正在通过云服务器 frp 隧道拉取 [${escapeHtml(nodeId)}] 最新日志...</div>`;
+    modal.classList.add("open");
+    try {
+      const res = await fetch(`api/console/node-logs/${encodeURIComponent(nodeId)}?lines=120`);
+      const d = await res.json();
+      if (!d.ok || !d.diagnostics) {
+        body.innerHTML = `<div class="empty-placeholder" style="color:#f87171;">拉取失败: ${escapeHtml(d.error || '未知错误')}</div>`;
+        return;
+      }
+      const diag = d.diagnostics;
+      const jobs = diag.recent_jobs || [];
+      const outLines = (diag.out_log || []).join("\n") || "(暂无输出日志)";
+      const errLines = (diag.err_log || []).join("\n");
+      body.innerHTML = `
+        <div class="status-banner">
+          <span>节点: <strong>${escapeHtml(diag.node_id)}</strong> · 指纹浏览器: <strong>${escapeHtml(diag.browser_provider || 'ixbrowser')}</strong> · 自动化引擎: <strong>${escapeHtml(diag.browser_engine || 'patchright')}</strong></span>
+          <button class="btn btn-ghost" style="padding:4px 10px;font-size:12px;" onclick="openNodeDiagnostics('${escapeHtml(nodeId)}')">↻ 刷新日志</button>
+        </div>
+        <div style="font-size:12.5px;font-weight:600;margin:10px 0 6px;color:#cbd5e1;">该节点最近本地任务 (${jobs.length} 条)：</div>
+        <div class="table-wrap" style="max-height:200px;overflow-y:auto;margin-bottom:12px;">
+          <table>
+            <thead><tr><th>任务 ID</th><th>窗口</th><th>状态</th><th>错误摘要</th></tr></thead>
+            <tbody>
+              ${jobs.map(j => `<tr><td class="mono">${escapeHtml(j.job_id)}</td><td>#${escapeHtml(j.profile_id)}</td><td>${escapeHtml(j.status)}</td><td style="color:#f87171;font-size:11.5px;">${escapeHtml(j.error || '-')}</td></tr>`).join("") || '<tr><td colspan="4" style="color:var(--muted);text-align:center;">暂无本地任务</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px;color:#cbd5e1;">adapter.out.log (最新 120 行)：</div>
+        <pre class="code-block" style="max-height:300px;">${escapeHtml(outLines)}</pre>
+        ${errLines ? `<div style="font-size:12.5px;font-weight:600;margin:10px 0 6px;color:#f87171;">adapter.err.log：</div><pre class="code-block" style="max-height:160px;color:#fca5a5;">${escapeHtml(errLines)}</pre>` : ''}
+      `;
+    } catch (e) {
+      body.innerHTML = `<div class="empty-placeholder" style="color:#f87171;">请求异常: ${escapeHtml(e.message)}</div>`;
+    }
+  }
+
+  /* ================= VIDEO TAB LOGIC ================= */
+  function setVideoMode(mode) {
+    selectedVidMode = mode;
+    document.querySelectorAll("#vidModeChips .chip").forEach(c => c.classList.toggle("active", c.dataset.mode === mode));
+    document.getElementById("vidFramesBox").style.display = mode === "frames" ? "block" : "none";
+    document.getElementById("vidIngredientsBox").style.display = mode === "ingredients" ? "block" : "none";
+    onVideoModelOrModeChange();
+  }
+
+  function onVideoModelOrModeChange() {
+    const model = document.getElementById("vidModel").value;
+    const slider = document.getElementById("vidDuration");
+    const hint = document.getElementById("vidDurHint");
+    const isOmni11 = model === "omni-flash" || model.startsWith("veo-2");
+    if (isOmni11) {
+      slider.min = 4; slider.max = 10; slider.step = 2;
+      if (![4, 6, 8, 10].includes(parseInt(slider.value, 10))) slider.value = 6;
+      hint.textContent = "Omni 1.1 支持 4 / 6 / 8 / 10 秒";
+    } else if (selectedVidMode === "frames" && lastFrameDataUrl) {
+      slider.min = 3; slider.max = 10; slider.step = 1;
+      if (parseInt(slider.value, 10) > 10) slider.value = 8;
+      hint.textContent = "首尾帧同时传入时支持 3 ~ 10 秒整数";
+    } else {
+      slider.min = 3; slider.max = 15; slider.step = 1;
+      hint.textContent = "支持 3 ~ 15 秒任意整数";
+    }
+    onDurationSlide();
+  }
+
+  function onDurationSlide() {
+    document.getElementById("vidDurLabel").textContent = document.getElementById("vidDuration").value + " 秒";
+  }
+
+  function fillVidPreset(txt) {
+    document.getElementById("vidPrompt").value = txt;
+  }
+
+  async function handleFrameFile(which, files) {
+    if (!files || !files.length) return;
+    const durl = await readFileAsDataUrl(files[0]);
+    setFrameImg(which, durl);
+  }
+
+  function setFrameImg(which, durl) {
+    if (which === "first") {
+      firstFrameDataUrl = durl;
+      document.getElementById("firstFrameInput").value = "";
+      document.getElementById("clearFirstFrame").style.display = durl ? "inline" : "none";
+      document.getElementById("firstFrameThumb").innerHTML = durl ? `<div class="thumb-item"><img src="${durl}"/></div>` : "";
+    } else {
+      lastFrameDataUrl = durl;
+      document.getElementById("lastFrameInput").value = "";
+      document.getElementById("clearLastFrame").style.display = durl ? "inline" : "none";
+      document.getElementById("lastFrameThumb").innerHTML = durl ? `<div class="thumb-item"><img src="${durl}"/></div>` : "";
+      onVideoModelOrModeChange();
+    }
+  }
+
+  async function handleVidRefFiles(files) {
+    for (const f of Array.from(files || [])) {
+      if (vidRefDataUrls.length >= 7) { showToast("视频参考图最多支持 7 张"); break; }
+      const durl = await readFileAsDataUrl(f);
+      vidRefDataUrls.push({ name: f.name, dataUrl: durl });
+    }
+    document.getElementById("vidRefsInput").value = "";
+    renderVidRefThumbs();
+  }
+
+  function renderVidRefThumbs() {
+    document.getElementById("clearVidRefs").style.display = vidRefDataUrls.length ? "inline" : "none";
+    document.getElementById("vidRefThumbs").innerHTML = vidRefDataUrls.map((it, idx) => `
+      <div class="thumb-item" title="${escapeHtml(it.name)}">
+        <img src="${it.dataUrl}" />
+        <button class="thumb-del" onclick="vidRefDataUrls.splice(${idx},1); renderVidRefThumbs();">×</button>
+      </div>
+    `).join("");
+  }
+  function clearVidRefImgs() { vidRefDataUrls = []; renderVidRefThumbs(); }
+
+  async function submitVideoTest() {
+    const prompt = document.getElementById("vidPrompt").value.trim();
+    if (!prompt) { showToast("请输入视频提示词"); return; }
+    if (selectedVidMode === "frames" && !firstFrameDataUrl) {
+      showToast("首尾帧模式下必须上传首帧图片");
+      return;
+    }
+    if (selectedVidMode === "ingredients" && !vidRefDataUrls.length) {
+      showToast("多参考图模式下请至少上传 1 张参考图");
+      return;
+    }
+
+    const model = document.getElementById("vidModel").value;
+    const proto = document.getElementById("vidProtocol").value;
+    const aspect = document.getElementById("vidAspect").value;
+    const resolution = document.getElementById("vidRes").value;
+    const duration = parseInt(document.getElementById("vidDuration").value, 10);
+
+    let apiPath = "/v1/videos";
+    let authStyle = "bearer";
+    let reqBody = {};
+
+    if (proto === "gemini_native") {
+      apiPath = `/v1beta/models/${encodeURIComponent(model)}:predictLongRunning`;
+      authStyle = "x-goog-api-key";
+      const inst = { prompt };
+      if (selectedVidMode === "frames" && firstFrameDataUrl) {
+        const p1 = parseDataUrl(firstFrameDataUrl);
+        inst.image = { bytesBase64Encoded: p1.data, mimeType: p1.mimeType };
+        if (lastFrameDataUrl) {
+          const p2 = parseDataUrl(lastFrameDataUrl);
+          inst.lastFrame = { bytesBase64Encoded: p2.data, mimeType: p2.mimeType };
+        }
+      } else if (selectedVidMode === "ingredients") {
+        inst.referenceImages = vidRefDataUrls.map(r => {
+          const p = parseDataUrl(r.dataUrl);
+          return { referenceType: "asset", image: { bytesBase64Encoded: p.data, mimeType: p.mimeType } };
+        });
+      }
+      reqBody = {
+        instances: [inst],
+        parameters: { aspectRatio: aspect, resolution, durationSeconds: duration },
+      };
+    } else {
+      if (proto === "a6api_singular") apiPath = "/v1/video/generations";
+      else if (proto === "sub2api_plural") apiPath = "/v1/videos/generations";
+      else apiPath = "/v1/videos";
+
+      reqBody = {
+        model,
+        prompt,
+        aspect_ratio: aspect,
+        resolution,
+        seconds: String(duration),
+        duration,
+      };
+      if (selectedVidMode === "frames" && firstFrameDataUrl) {
+        reqBody.image = firstFrameDataUrl;
+        if (lastFrameDataUrl) reqBody.last_frame_image = lastFrameDataUrl;
+      } else if (selectedVidMode === "ingredients") {
+        reqBody.reference_images = vidRefDataUrls.map(r => r.dataUrl);
+      }
+    }
+
+    if (activeVidPollTimer) { clearInterval(activeVidPollTimer); activeVidPollTimer = null; }
+    document.getElementById("vidCurlPre").textContent = buildCurlPreview("POST", apiPath, authStyle, reqBody);
+
+    const btn = document.getElementById("btnGenVideo");
+    const banner = document.getElementById("vidStatusBanner");
+    const progWrap = document.getElementById("vidProgressWrap");
+    const progFill = document.getElementById("vidProgressFill");
+    const outBox = document.getElementById("vidOutputBox");
+    const timerEl = document.getElementById("vidTimer");
+
+    btn.disabled = true;
+    activeVidStartTs = Date.now();
+    banner.style.display = "flex";
+    banner.innerHTML = `<span>⏳ 正在提交视频生成任务...</span><span class="badge badge-warn">提交中</span>`;
+    progWrap.style.display = "block";
+    progFill.style.width = "6%";
+    outBox.innerHTML = `<div class="empty-placeholder">正在向集群派发任务（若包含多张高清参考图，穿透上传约需 10 ~ 40 秒）...</div>`;
+
+    const clientReqId = "console-" + Date.now() + "-" + Math.random().toString(16).slice(2, 10);
+    try {
+      const sub = await callApiProxy({
+        method: "POST",
+        path: apiPath,
+        auth_style: authStyle,
+        headers: { "X-Client-Request-ID": clientReqId },
+        body: reqBody,
+      });
+      document.getElementById("vidJsonPre").textContent = JSON.stringify(sub.response_json || sub, null, 2);
+      if (!sub.ok || !sub.response_json) {
+        const msg = (sub.response_json && sub.response_json.error && (sub.response_json.error.message || JSON.stringify(sub.response_json.error))) || sub.error || sub.response_text || "提交失败";
+        banner.innerHTML = `<span>❌ 提交失败：${escapeHtml(msg)}</span><span class="badge badge-err">HTTP ${sub.status_code}</span>`;
+        btn.disabled = false;
+        return;
+      }
+
+      let jobId = sub.response_json.id || sub.response_json.task_id || sub.response_json.request_id || "";
+      if (!jobId && sub.response_json.name) {
+        jobId = String(sub.response_json.name).split("/").pop();
+      }
+      if (!jobId) {
+        banner.innerHTML = `<span>❌ 未从响应中解析到任务 ID</span><span class="badge badge-err">ERROR</span>`;
+        btn.disabled = false;
+        return;
+      }
+
+      showToast("任务已受理: " + jobId);
+      startPollingVideoJob(jobId, proto, btn, banner, progFill, outBox, timerEl);
+    } catch (err) {
+      banner.innerHTML = `<span>❌ 请求异常：${escapeHtml(err.message)}</span><span class="badge badge-err">ERROR</span>`;
+      btn.disabled = false;
+    }
+  }
+
+  function startPollingVideoJob(jobId, proto, btn, banner, progFill, outBox, timerEl) {
+    let pollPath = `/v1/videos/${encodeURIComponent(jobId)}`;
+    let authStyle = "bearer";
+    if (proto === "a6api_singular") pollPath = `/v1/video/generations/${encodeURIComponent(jobId)}`;
+    else if (proto === "sub2api_plural") pollPath = `/v1/videos/generations/${encodeURIComponent(jobId)}`;
+    else if (proto === "gemini_native") {
+      pollPath = `/v1beta/operations/${encodeURIComponent(jobId)}`;
+      authStyle = "x-goog-api-key";
+    }
+
+    const ownerMatch = /^flow-([a-z0-9_-]+)-/i.exec(jobId);
+    const ownerTag = ownerMatch ? ownerMatch[1].toUpperCase() : "CLUSTER";
+
+    const doPoll = async () => {
+      const elapsedS = ((Date.now() - activeVidStartTs) / 1000).toFixed(0);
+      timerEl.textContent = `已耗时 ${elapsedS}s`;
+      try {
+        const r = await callApiProxy({ method: "GET", path: pollPath, auth_style: authStyle });
+        if (r.response_json) {
+          document.getElementById("vidJsonPre").textContent = JSON.stringify(r.response_json, null, 2);
+        }
+        if (!r.ok || !r.response_json) return;
+
+        const j = r.response_json;
+        let isDone = false;
+        let isFailed = false;
+        let errText = "";
+        let progress = typeof j.progress === "number" ? j.progress : 25;
+
+        if (proto === "gemini_native") {
+          if (j.done === true) {
+            if (j.error) { isFailed = true; errText = j.error.message || JSON.stringify(j.error); }
+            else { isDone = true; progress = 100; }
+          } else {
+            progress = Math.min(90, 15 + Math.floor(elapsedS / 2));
+          }
+        } else {
+          const st = String(j.status || "").toLowerCase();
+          if (st === "completed" || st === "done" || st === "succeeded") { isDone = true; progress = 100; }
+          else if (st === "failed" || st === "error") {
+            isFailed = true;
+            errText = (j.error && (j.error.message || JSON.stringify(j.error))) || "视频生成失败";
+          }
+        }
+
+        progFill.style.width = `${Math.max(8, progress)}%`;
+        if (isDone) {
+          clearInterval(activeVidPollTimer);
+          activeVidPollTimer = null;
+          btn.disabled = false;
+          const contentPath = proto === "gemini_native"
+            ? `/v1beta/files/${encodeURIComponent(jobId)}:download?alt=media`
+            : `/v1/videos/${encodeURIComponent(jobId)}/content`;
+          const playUrl = buildMediaProxyUrl(contentPath, false);
+          const dlUrl = buildMediaProxyUrl(contentPath, true);
+          banner.innerHTML = `
+            <span>✅ 视频生成完成！任务 ID: <span class="mono">${escapeHtml(jobId)}</span></span>
+            <span class="badge badge-ok">节点 ${escapeHtml(ownerTag)} · 耗时 ${elapsedS}s</span>
+          `;
+          outBox.innerHTML = `
+            <div class="video-box">
+              <video controls autoplay playsinline src="${playUrl}"></video>
+              <div class="img-meta">
+                <span>支持 HTTP 206 Range 拖动播放 · 已自动去水印</span>
+                <a class="btn btn-green" style="padding:5px 12px; font-size:12px;" href="${dlUrl}" download="${escapeHtml(jobId)}.mp4">⬇ 下载 MP4 成片</a>
+              </div>
+            </div>
+          `;
+          refreshClusterState(false);
+        } else if (isFailed) {
+          clearInterval(activeVidPollTimer);
+          activeVidPollTimer = null;
+          btn.disabled = false;
+          banner.innerHTML = `<span>❌ 任务失败 (<span class="mono">${escapeHtml(jobId)}</span>): ${escapeHtml(errText)}</span><span class="badge badge-err">FAILED</span>`;
+          outBox.innerHTML = `<div class="empty-placeholder" style="color:#f87171;">${escapeHtml(errText)}</div>`;
+          refreshClusterState(false);
+        } else {
+          const stLabel = j.status || "in_progress";
+          banner.innerHTML = `
+            <span>🔄 任务 <span class="mono">${escapeHtml(jobId)}</span> 正在执行 (${escapeHtml(stLabel)}, ${progress}%)</span>
+            <span class="badge badge-warn">节点 ${escapeHtml(ownerTag)}</span>
+          `;
+        }
+      } catch (_) {}
+    };
+
+    doPoll();
+    activeVidPollTimer = setInterval(doPoll, 4000);
+  }
+
+  /* ================= LOOKUP TAB LOGIC ================= */
+  function inspectJobInLookup(jobId) {
+    switchTab("tab-jobs");
+    document.getElementById("lookupJobId").value = jobId;
+    lookupExistingJob();
+  }
+
+  async function lookupExistingJob() {
+    const jobId = document.getElementById("lookupJobId").value.trim();
+    if (!jobId) { showToast("请输入任务 ID"); return; }
+    const box = document.getElementById("lookupResultBox");
+    box.style.display = "block";
+    box.innerHTML = `<div class="status-banner">正在查询 <span class="mono">${escapeHtml(jobId)}</span>...</div>`;
+
+    const r = await callApiProxy({ method: "GET", path: `/v1/videos/${encodeURIComponent(jobId)}` });
+    if (!r.ok || !r.response_json) {
+      const msg = (r.response_json && r.response_json.error && r.response_json.error.message) || r.error || `HTTP ${r.status_code}`;
+      box.innerHTML = `<div class="status-banner" style="border-color:var(--red); color:#f87171;">❌ 查询失败: ${escapeHtml(msg)}</div>`;
+      return;
+    }
+    const j = r.response_json;
+    const st = String(j.status || "").toLowerCase();
+    const isDone = st === "completed" || st === "done";
+    const playUrl = buildMediaProxyUrl(`/v1/videos/${encodeURIComponent(jobId)}/content`, false);
+    const dlUrl = buildMediaProxyUrl(`/v1/videos/${encodeURIComponent(jobId)}/content`, true);
+
+    box.innerHTML = `
+      <div class="status-banner">
+        <span>任务 <strong class="mono">${escapeHtml(jobId)}</strong> · 状态: <strong>${escapeHtml(j.status)}</strong> (${j.progress ?? 0}%)</span>
+        ${isDone ? `<a class="btn btn-green" style="padding:5px 12px; font-size:12px;" href="${dlUrl}" download="${escapeHtml(jobId)}.mp4">⬇ 下载 MP4</a>` : ''}
+      </div>
+      ${isDone ? `<div class="video-box" style="margin-bottom:12px;"><video controls playsinline src="${playUrl}"></video></div>` : ''}
+      <pre class="code-block">${escapeHtml(JSON.stringify(j, null, 2))}</pre>
+    `;
+  }
+
+  initConsole();
+</script>
+</body>
+</html>

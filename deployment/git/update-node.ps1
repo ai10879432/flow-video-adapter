@@ -1,0 +1,93 @@
+﻿param(
+    [string]$Branch = "main",
+    [switch]$NoRestart
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+Set-Location -LiteralPath $root
+
+Write-Host "=== [1/4] 检查本地 Git 工作区状态 ===" -ForegroundColor Cyan
+if (-not (Test-Path -LiteralPath (Join-Path $root ".git"))) {
+    throw "当前目录尚未初始化 Git！请先运行一次：powershell -ExecutionPolicy Bypass -File deployment\git\bootstrap-existing-node.ps1"
+}
+
+$oldHead = (& git rev-parse HEAD 2>$null).Trim()
+$dirtyTracked = (& git status --porcelain --untracked-files=no)
+$stashed = $false
+
+if ($dirtyTracked) {
+    $stashMsg = "auto-stash-before-pull-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+    Write-Host "  检测到本地有未提交的源码修改，自动暂存 ($stashMsg) ..." -ForegroundColor Yellow
+    & git stash push -m $stashMsg
+    if ($LASTEXITCODE -ne 0) { throw "git stash 失败，已中止更新。" }
+    $stashed = $true
+}
+
+Write-Host "=== [2/4] 从 GitHub 拉取并合并最新代码 (origin/$Branch) ===" -ForegroundColor Cyan
+& git pull --rebase origin $Branch
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "  [错误] git pull --rebase 遇到冲突或网络异常！请处理冲突 (git status) 或执行 git rebase --abort 回退。" -ForegroundColor Red
+    exit 1
+}
+
+if ($stashed) {
+    Write-Host "  正在恢复并自动合并你的本地暂存修改 (git stash pop) ..." -ForegroundColor Yellow
+    & git stash pop
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "  [注意] 本地未提交修改与远端更新存在行级冲突！已停止自动重启，请先打开冲突文件解决后再重启服务。" -ForegroundColor Red
+        & git status
+        exit 1
+    }
+}
+
+$newHead = (& git rev-parse HEAD 2>$null).Trim()
+if ($oldHead -eq $newHead) {
+    Write-Host "  当前已是最新提交 ($newHead)。" -ForegroundColor Green
+} else {
+    Write-Host "  已从 $oldHead 更新至 $newHead ：" -ForegroundColor Green
+    & git log --oneline "$oldHead..$newHead"
+}
+
+Write-Host "=== [3/4] 检查 Python 依赖是否变更 ===" -ForegroundColor Cyan
+$venvPy = Join-Path $root ".venv\Scripts\python.exe"
+$bundledPy = Join-Path $root "runtime\python.exe"
+$python = if (Test-Path -LiteralPath $venvPy) { $venvPy } elseif (Test-Path -LiteralPath $bundledPy) { $bundledPy } else { "" }
+
+if ($python -and ($oldHead -ne $newHead)) {
+    $changedFiles = (& git diff --name-only $oldHead $newHead)
+    if ($changedFiles -match "^requirements") {
+        Write-Host "  检测到 requirements 依赖列表变更，正在增量同步依赖..." -ForegroundColor Yellow
+        & $python -m pip install -r (Join-Path $root "requirements.txt")
+    }
+}
+
+if ($NoRestart) {
+    Write-Host "=== [4/4] 已指定 -NoRestart，跳过服务重启 ===" -ForegroundColor Yellow
+    exit 0
+}
+
+Write-Host "=== [4/4] 平滑重启本机 Flow Video Adapter 并自检 ===" -ForegroundColor Cyan
+$legacyDeployJson = Join-Path $root "data\deployment.json"
+$legacyRestartPs1 = Join-Path $root "deployment\windows\restart-adapter.ps1"
+
+if ((Test-Path -LiteralPath $legacyDeployJson) -and (Test-Path -LiteralPath $legacyRestartPs1) -and (Test-Path -LiteralPath $bundledPy)) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $legacyRestartPs1
+} else {
+    if (-not $python) { $python = "python" }
+    # 查找当前目录下正在运行的 flow_adapter.app 进程并停止
+    $procs = Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -match "flow_adapter\.app" }
+    foreach ($p in $procs) {
+        Write-Host "  正在停止旧 Adapter 进程 PID=$($p.ProcessId) ..."
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Seconds 1
+    $logsDir = Join-Path $root "logs"
+    New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
+    $proc = Start-Process -FilePath $python -ArgumentList @("-m", "flow_adapter.app") -WorkingDirectory $root -WindowStyle Hidden -PassThru
+    Write-Host "  已后台启动新 Flow Adapter 进程 (PID=$($proc.Id))，等待健康自检..."
+    Start-Sleep -Seconds 3
+    $health = Invoke-RestMethod -Uri "http://127.0.0.1:18110/health" -TimeoutSec 15
+    Write-Host ("  [OK] 健康检查通过: node_id=" + $health.node_id + ", status=" + $health.status) -ForegroundColor Green
+}

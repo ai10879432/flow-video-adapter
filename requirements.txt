@@ -1,0 +1,12 @@
+# 核心运行依赖（请保持 gflow-cli==0.97.0 锁定，flow_adapter/gflow_compat.py 基于该版本提供兼容增强）
+gflow-cli==0.97.0
+playwright>=1.50.0,<2.0.0
+patchright>=1.50.0,<2.0.0
+Flask>=3.1.0,<4.0.0
+waitress>=3.0.0,<4.0.0
+requests>=2.32.0,<3.0.0
+curl-cffi>=0.7.0
+Pillow>=10.0.0
+tomli>=2.0.0
+# 可选：接入 Sub2API 数据库额度与调度同步时使用
+psycopg[binary]>=3.2.0,<4.0.0

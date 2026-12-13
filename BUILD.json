@@ -1,0 +1,9 @@
+{
+  "edition": "source-only",
+  "built_at": "2026-12-05T07:13:52.918213+00:00",
+  "gflow_cli_pinned": "0.97.0",
+  "third_party_binaries_included": false,
+  "ixbrowser_included": false,
+  "sub2api_included": false,
+  "production_data_included": false
+}
