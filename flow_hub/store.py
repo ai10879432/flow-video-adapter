@@ -39,6 +39,17 @@ class HubJobRecord:
     updated_at: int
 
 
+@dataclass
+class HubScheduleControl:
+    node_id: str
+    profile_id: int
+    sub2api_account_id: int
+    phase: str
+    reason: str
+    disabled_revision: int | None
+    updated_at: float
+
+
 class HubRouteStore:
     """Thread-safe SQLite WAL routing store ensuring 100% deterministic `job_id` stickiness."""
 
@@ -129,6 +140,20 @@ class HubRouteStore:
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_hub_idem_expires ON hub_idempotency (expires_at)"
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hub_schedule_controls (
+                    node_id TEXT NOT NULL,
+                    profile_id INTEGER NOT NULL,
+                    sub2api_account_id INTEGER NOT NULL,
+                    phase TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    disabled_revision INTEGER,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (node_id, profile_id)
+                )
+                """
             )
 
     @staticmethod
@@ -472,3 +497,77 @@ class HubRouteStore:
                 }
             )
         return items
+
+    # -- Sub2API schedule switch ownership tracking -------------------------
+    @staticmethod
+    def _row_to_schedule_control(row: sqlite3.Row) -> HubScheduleControl:
+        rev_raw = row["disabled_revision"]
+        return HubScheduleControl(
+            node_id=str(row["node_id"]),
+            profile_id=int(row["profile_id"]),
+            sub2api_account_id=int(row["sub2api_account_id"]),
+            phase=str(row["phase"]),
+            reason=str(row["reason"] or ""),
+            disabled_revision=(int(rev_raw) if rev_raw is not None else None),
+            updated_at=float(row["updated_at"]),
+        )
+
+    def get_schedule_control(self, node_id: str, profile_id: int) -> HubScheduleControl | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM hub_schedule_controls WHERE node_id = ? AND profile_id = ?",
+                (str(node_id), int(profile_id)),
+            ).fetchone()
+            return self._row_to_schedule_control(row) if row is not None else None
+
+    def upsert_schedule_control(
+        self,
+        *,
+        node_id: str,
+        profile_id: int,
+        sub2api_account_id: int,
+        phase: str,
+        reason: str = "",
+        disabled_revision: int | None = None,
+    ) -> HubScheduleControl:
+        now = time.time()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO hub_schedule_controls (
+                    node_id, profile_id, sub2api_account_id, phase, reason, disabled_revision, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (node_id, profile_id) DO UPDATE SET
+                    sub2api_account_id = EXCLUDED.sub2api_account_id,
+                    phase = EXCLUDED.phase,
+                    reason = EXCLUDED.reason,
+                    disabled_revision = EXCLUDED.disabled_revision,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                (
+                    str(node_id),
+                    int(profile_id),
+                    int(sub2api_account_id),
+                    str(phase),
+                    str(reason),
+                    (int(disabled_revision) if disabled_revision is not None else None),
+                    now,
+                ),
+            )
+        ctrl = self.get_schedule_control(node_id, profile_id)
+        assert ctrl is not None
+        return ctrl
+
+    def delete_schedule_control(self, node_id: str, profile_id: int) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "DELETE FROM hub_schedule_controls WHERE node_id = ? AND profile_id = ?",
+                (str(node_id), int(profile_id)),
+            )
+
+    def list_schedule_controls(self) -> list[HubScheduleControl]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM hub_schedule_controls ORDER BY node_id ASC, profile_id ASC"
+            ).fetchall()
+            return [self._row_to_schedule_control(r) for r in rows]

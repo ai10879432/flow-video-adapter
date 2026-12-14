@@ -94,6 +94,17 @@ class RecoveryState:
         with self.lock:
             return dict(self.items.get(str(profile_id), {}).get("review") or {})
 
+    def acknowledge_review_disabled(self, profile_id: int) -> None:
+        """Record that Cloud Hub observed `review_required` and pushed `schedulable=False`."""
+        with self.lock:
+            item = self.items.get(str(profile_id))
+            if not item:
+                return
+            review = item.get("review")
+            if isinstance(review, dict) and review.get("required") and not review.get("acknowledged_disabled"):
+                review["acknowledged_disabled"] = True
+                self._save()
+
     def clear_review(self, profile_id: int, **details) -> None:
         with self.lock:
             item = self.items.setdefault(str(profile_id), {})

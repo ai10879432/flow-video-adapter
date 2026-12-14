@@ -177,7 +177,7 @@ class Sub2APIClient:
                                dbname=env["DATABASE_DBNAME"], connect_timeout=10)
 
     def ensure_schedule_versions(self) -> None:
-        """Track explicit switch writes, including repeated writes of False."""
+        """Track actual switch toggles without false bumps from quota/extra PUTs."""
         with self._database() as connection:
             with connection.cursor() as cursor:
                 cursor.execute("""
@@ -194,7 +194,8 @@ class Sub2APIClient:
                     END $$;
                     DROP TRIGGER IF EXISTS flow_adapter_schedule_changed ON accounts;
                     CREATE TRIGGER flow_adapter_schedule_changed AFTER UPDATE OF schedulable ON accounts
-                    FOR EACH ROW EXECUTE FUNCTION flow_adapter_schedule_changed();
+                    FOR EACH ROW WHEN (OLD.schedulable IS DISTINCT FROM NEW.schedulable)
+                    EXECUTE FUNCTION flow_adapter_schedule_changed();
                 """)
 
     def key_by_name(self, name: str) -> str | None:

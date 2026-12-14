@@ -72,6 +72,7 @@ def create_app(
     else:
         store = JobStore(data_root)
     worker = FlowWorker(cfg, store)
+    app.extensions["flow_worker"] = worker
     async_images = AsyncImageTaskStore()
     if start_background:
         worker.start_quota_refresher()

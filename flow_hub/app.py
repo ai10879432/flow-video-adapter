@@ -289,6 +289,10 @@ class FlowCloudCoordinator:
             self._sub2api = Sub2APIClient(
                 env_path=cfg.sub2api_env_path, base_url=cfg.sub2api_base_url
             )
+            try:
+                self._sub2api.ensure_schedule_versions()
+            except Exception:
+                log.warning("hub.sub2api.schedule_versions_init_failed", exc_info=True)
         self._bg_started = False
 
     def start_background_loops(self) -> None:
@@ -406,6 +410,46 @@ class FlowCloudCoordinator:
             return None
         return target
 
+    def _get_sub2api_schedule_state(self, account_id: int) -> dict[str, Any]:
+        assert self._sub2api is not None
+        getter = getattr(self._sub2api, "get_schedule_state", None)
+        if callable(getter):
+            state = getter(account_id)
+            return {
+                "schedulable": bool(state.get("schedulable", False)),
+                "revision": state.get("revision"),
+            }
+        return {
+            "schedulable": bool(self._sub2api.get_schedulable(account_id)),
+            "revision": None,
+        }
+
+    def _disable_sub2api_with_control(
+        self,
+        *,
+        node_id: str,
+        profile_id: int,
+        account_id: int,
+        phase: str,
+        reason: str,
+    ) -> bool:
+        """Disable a Sub2API account switch and persist ownership + post-disable revision."""
+        assert self._sub2api is not None
+        self._sub2api.set_schedulable(account_id, False)
+        confirmed = self._get_sub2api_schedule_state(account_id)
+        if confirmed["schedulable"]:
+            raise RuntimeError(f"Sub2API did not confirm account {account_id} disabled")
+        rev = confirmed["revision"] if isinstance(confirmed["revision"], int) else None
+        self.store.upsert_schedule_control(
+            node_id=node_id,
+            profile_id=profile_id,
+            sub2api_account_id=account_id,
+            phase=phase,
+            reason=reason,
+            disabled_revision=rev,
+        )
+        return True
+
     def _switches_for_node(self, node_id: str) -> dict[int, bool]:
         switches: dict[int, bool] = {}
         for acc in self.cfg.accounts:
@@ -413,7 +457,34 @@ class FlowCloudCoordinator:
                 continue
             if acc.sub2api_account_id is not None and self._sub2api is not None:
                 try:
-                    switches[acc.profile_id] = self._sub2api.get_schedulable(acc.sub2api_account_id)
+                    state = self._get_sub2api_schedule_state(acc.sub2api_account_id)
+                    enabled = bool(state["schedulable"])
+                    ctrl = self.store.get_schedule_control(node_id, acc.profile_id)
+                    if ctrl is not None and ctrl.phase == "review_hold" and enabled:
+                        # Only release a 3rd-strike manual-review lock if an administrator
+                        # explicitly toggled the switch after Hub disabled it.
+                        if (
+                            ctrl.disabled_revision is None
+                            or not isinstance(state["revision"], int)
+                            or state["revision"] != ctrl.disabled_revision
+                        ):
+                            self.store.delete_schedule_control(node_id, acc.profile_id)
+                            log.info(
+                                "hub.sub2api.review_hold_cleared_by_admin node=%s profile=%s sub2api_id=%s",
+                                node_id,
+                                acc.profile_id,
+                                acc.sub2api_account_id,
+                            )
+                        else:
+                            self._disable_sub2api_with_control(
+                                node_id=node_id,
+                                profile_id=acc.profile_id,
+                                account_id=acc.sub2api_account_id,
+                                phase="review_hold",
+                                reason="manual_review_required",
+                            )
+                            enabled = False
+                    switches[acc.profile_id] = enabled
                     continue
                 except Exception:
                     switches[acc.profile_id] = False
@@ -421,9 +492,15 @@ class FlowCloudCoordinator:
             switches[acc.profile_id] = acc.schedulable
         return switches
 
-    def _mirror_node_state_to_sub2api(self, node_id: str, snapshot: dict[str, Any]) -> None:
+    def _mirror_node_state_to_sub2api(self, node_id: str, snapshot: dict[str, Any]) -> bool:
+        """Mirror quota, temporary unusual-activity cooldowns, and auto-unfreeze to Sub2API.
+
+        Returns True when any Sub2API `schedulable` switch was changed so the caller can
+        immediately push updated switches back to the node.
+        """
         if self._sub2api is None:
-            return
+            return False
+        changed = False
         acc_by_profile = {
             a.profile_id: a
             for a in self.cfg.accounts
@@ -434,27 +511,178 @@ class FlowCloudCoordinator:
             reg = acc_by_profile.get(pid)
             if reg is None or reg.sub2api_account_id is None:
                 continue
+            acc_id = reg.sub2api_account_id
             quota = prof.get("quota")
+            quota_available = True
             if isinstance(quota, dict):
                 total = int(quota.get("total", 1050))
                 used = int(quota.get("used", 0))
+                quota_available = bool(quota.get("available", True))
                 sig = (total, used)
                 if self._last_quota_mirrored.get((node_id, pid)) != sig:
                     try:
-                        self._sub2api.set_quota(reg.sub2api_account_id, total, used)
+                        self._sub2api.set_quota(acc_id, total, used)
                         self._last_quota_mirrored[(node_id, pid)] = sig
                     except Exception:
                         log.warning("hub.sub2api.quota_mirror_failed node=%s profile=%s", node_id, pid)
-                if not quota.get("available", True) and prof.get("remote_schedulable"):
-                    try:
-                        self._sub2api.set_schedulable(reg.sub2api_account_id, False)
-                    except Exception:
-                        log.warning("hub.sub2api.quota_disable_failed node=%s profile=%s", node_id, pid)
-            if prof.get("blocked") and prof.get("remote_schedulable"):
-                try:
-                    self._sub2api.set_schedulable(reg.sub2api_account_id, False)
-                except Exception:
-                    log.warning("hub.sub2api.block_disable_failed node=%s profile=%s", node_id, pid)
+
+            blocked = bool(prof.get("blocked", False))
+            review_required = bool(prof.get("review_required", False))
+            remote_sched = bool(prof.get("remote_schedulable", False))
+            ctrl = self.store.get_schedule_control(node_id, pid)
+
+            try:
+                # 1. Quota exhausted -> disable and prevent cooldown expiry from auto-opening.
+                if not quota_available:
+                    if remote_sched:
+                        self._disable_sub2api_with_control(
+                            node_id=node_id,
+                            profile_id=pid,
+                            account_id=acc_id,
+                            phase="quota_hold",
+                            reason="quota_exhausted",
+                        )
+                        changed = True
+                        log.info(
+                            "hub.sub2api.quota_disabled node=%s profile=%s sub2api_id=%s",
+                            node_id,
+                            pid,
+                            acc_id,
+                        )
+                    elif ctrl is not None and ctrl.phase == "auto_cooldown":
+                        self.store.upsert_schedule_control(
+                            node_id=node_id,
+                            profile_id=pid,
+                            sub2api_account_id=acc_id,
+                            phase="quota_hold",
+                            reason="quota_exhausted",
+                            disabled_revision=ctrl.disabled_revision,
+                        )
+                    continue
+
+                # 2. 3rd+ unusual-activity rejection -> hold for explicit admin review.
+                if review_required:
+                    if remote_sched or ctrl is None or ctrl.phase != "review_hold":
+                        state = self._get_sub2api_schedule_state(acc_id)
+                        if state["schedulable"]:
+                            self._disable_sub2api_with_control(
+                                node_id=node_id,
+                                profile_id=pid,
+                                account_id=acc_id,
+                                phase="review_hold",
+                                reason="manual_review_required",
+                            )
+                            changed = True
+                        else:
+                            rev = state["revision"] if isinstance(state["revision"], int) else None
+                            self.store.upsert_schedule_control(
+                                node_id=node_id,
+                                profile_id=pid,
+                                sub2api_account_id=acc_id,
+                                phase="review_hold",
+                                reason="manual_review_required",
+                                disabled_revision=rev,
+                            )
+                        log.warning(
+                            "hub.sub2api.manual_review_hold node=%s profile=%s sub2api_id=%s rejections=%s",
+                            node_id,
+                            pid,
+                            acc_id,
+                            prof.get("rejection_count"),
+                        )
+                    continue
+
+                # 3. Temporary unusual-activity cooldown (tier 1 = 2h, tier 2 = 6h).
+                if blocked:
+                    if remote_sched:
+                        state = self._get_sub2api_schedule_state(acc_id)
+                        if state["schedulable"]:
+                            self._disable_sub2api_with_control(
+                                node_id=node_id,
+                                profile_id=pid,
+                                account_id=acc_id,
+                                phase="auto_cooldown",
+                                reason="unusual_activity_cooldown",
+                            )
+                            changed = True
+                            log.info(
+                                "hub.sub2api.auto_cooldown_disabled node=%s profile=%s sub2api_id=%s rejections=%s",
+                                node_id,
+                                pid,
+                                acc_id,
+                                prof.get("rejection_count"),
+                            )
+                    elif ctrl is not None and ctrl.phase == "auto_cooldown":
+                        state = self._get_sub2api_schedule_state(acc_id)
+                        if (
+                            ctrl.disabled_revision is not None
+                            and isinstance(state["revision"], int)
+                            and state["revision"] != ctrl.disabled_revision
+                        ):
+                            self.store.upsert_schedule_control(
+                                node_id=node_id,
+                                profile_id=pid,
+                                sub2api_account_id=acc_id,
+                                phase="manual_hold",
+                                reason="switch_changed_during_cooldown",
+                                disabled_revision=state["revision"],
+                            )
+                            log.info(
+                                "hub.sub2api.cooldown_manual_override node=%s profile=%s sub2api_id=%s",
+                                node_id,
+                                pid,
+                                acc_id,
+                            )
+                    continue
+
+                # 4. Cooldown elapsed (`not blocked`, `not review_required`, `quota_available`).
+                if ctrl is None:
+                    continue
+                if ctrl.phase in {"manual_hold", "quota_hold"}:
+                    if remote_sched:
+                        self.store.delete_schedule_control(node_id, pid)
+                    continue
+                if ctrl.phase == "auto_cooldown":
+                    state = self._get_sub2api_schedule_state(acc_id)
+                    if state["schedulable"]:
+                        self.store.delete_schedule_control(node_id, pid)
+                    elif (
+                        ctrl.disabled_revision is None
+                        or not isinstance(state["revision"], int)
+                        or state["revision"] == ctrl.disabled_revision
+                    ):
+                        self._sub2api.set_schedulable(acc_id, True)
+                        self.store.delete_schedule_control(node_id, pid)
+                        changed = True
+                        log.info(
+                            "hub.sub2api.auto_cooldown_restored node=%s profile=%s sub2api_id=%s",
+                            node_id,
+                            pid,
+                            acc_id,
+                        )
+                    else:
+                        self.store.upsert_schedule_control(
+                            node_id=node_id,
+                            profile_id=pid,
+                            sub2api_account_id=acc_id,
+                            phase="manual_hold",
+                            reason="switch_changed_during_cooldown",
+                            disabled_revision=state["revision"],
+                        )
+                        log.info(
+                            "hub.sub2api.auto_restore_skipped_manual_change node=%s profile=%s sub2api_id=%s",
+                            node_id,
+                            pid,
+                            acc_id,
+                        )
+            except Exception:
+                log.warning(
+                    "hub.sub2api.schedule_sync_failed node=%s profile=%s",
+                    node_id,
+                    pid,
+                    exc_info=True,
+                )
+        return changed
 
     def refresh_all_nodes(self) -> None:
         for node in self.cfg.nodes:
@@ -469,7 +697,13 @@ class FlowCloudCoordinator:
                     st.last_sync_at = time.monotonic()
                     st.last_error = None
                     st.snapshot = snap
-                self._mirror_node_state_to_sub2api(node.node_id, snap)
+                if self._mirror_node_state_to_sub2api(node.node_id, snap):
+                    updated_switches = self._switches_for_node(node.node_id)
+                    snap2 = self.transport.sync_node(node, updated_switches)
+                    with self._lock:
+                        st2 = self._nodes.setdefault(node.node_id, NodeRuntimeState(node_id=node.node_id))
+                        st2.last_sync_at = time.monotonic()
+                        st2.snapshot = snap2
             except Exception as exc:
                 with self._lock:
                     st = self._nodes.setdefault(node.node_id, NodeRuntimeState(node_id=node.node_id))

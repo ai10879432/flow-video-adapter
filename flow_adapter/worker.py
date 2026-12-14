@@ -455,8 +455,17 @@ class FlowWorker:
 
     def apply_hub_switches(self, switches: dict[int, bool]) -> None:
         """Apply Sub2API switch states pushed from Flow Cloud Hub."""
+        parsed = {int(k): bool(v) for k, v in switches.items()}
+        for pid, enabled in parsed.items():
+            review = self.recovery.review_state(pid)
+            if not review.get("required"):
+                continue
+            if not enabled:
+                self.recovery.acknowledge_review_disabled(pid)
+            elif review.get("acknowledged_disabled"):
+                self.recovery.clear_review(pid, source="hub_admin_reenabled")
         with self._scheduler_sync_lock:
-            self._hub_switches = {int(k): bool(v) for k, v in switches.items()}
+            self._hub_switches = parsed
             self._hub_switches_at = time.monotonic()
             self._scheduler_sync_at = 0.0
         self.sync_schedulable_states(force=True)

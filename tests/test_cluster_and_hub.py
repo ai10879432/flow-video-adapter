@@ -593,3 +593,146 @@ def test_hub_ambiguous_timeout_reconciles_or_blocks_failover_spray(tmp_path, mon
     assert r_failover.status_code == 202
     assert [c[0] for c in submit_calls] == ["win", "mac"]
     assert r_failover.get_json()["id"].startswith("flow-mac-")
+
+
+class _FakeSub2APIForHub:
+    def __init__(self, initial: dict[int, bool]) -> None:
+        self.state: dict[int, dict[str, Any]] = {
+            aid: {"schedulable": bool(on), "revision": 10} for aid, on in initial.items()
+        }
+        self.quotas: dict[int, tuple[int, int]] = {}
+        self.toggle_log: list[tuple[int, bool]] = []
+
+    def get_schedule_state(self, account_id: int) -> dict[str, Any]:
+        return dict(self.state[account_id])
+
+    def get_schedulable(self, account_id: int) -> bool:
+        return bool(self.state[account_id]["schedulable"])
+
+    def set_schedulable(self, account_id: int, schedulable: bool) -> None:
+        cur = self.state[account_id]
+        new_val = bool(schedulable)
+        if cur["schedulable"] != new_val:
+            cur["revision"] += 1
+        cur["schedulable"] = new_val
+        self.toggle_log.append((account_id, new_val))
+
+    def set_quota(self, account_id: int, total: int, used: int) -> None:
+        # Must NOT bump revision!
+        self.quotas[account_id] = (total, used)
+
+
+def test_cloud_hub_unusual_activity_auto_cooldown_and_auto_unfreeze(tmp_path, monkeypatch):
+    clock = [20_000.0]
+    monkeypatch.setattr("flow_adapter.recovery.time.time", lambda: clock[0])
+
+    _hub_client, hub_app, transport, _captured = _build_dual_node_cluster(tmp_path, monkeypatch)
+    coord = hub_app.extensions["flow_hub_coordinator"]
+    fake_sub2 = _FakeSub2APIForHub({101: True, 102: True})
+    coord._sub2api = fake_sub2
+
+    mac_worker = transport.clients["mac"].application.extensions["flow_worker"]
+    win_worker = transport.clients["win"].application.extensions["flow_worker"]
+
+    # Initial sync: both nodes active and schedulable
+    coord.refresh_all_nodes()
+    assert len(coord.select_candidates()) == 2
+
+    # 1. Mac profile 20 hits 1st UNUSUAL_ACTIVITY -> 2h cooldown (7200s)
+    assert mac_worker.recovery.reject(20, category="unusual_activity") == 1
+    coord.refresh_all_nodes()
+
+    assert fake_sub2.get_schedulable(101) is False
+    ctrl = coord.store.get_schedule_control("mac", 20)
+    assert ctrl is not None and ctrl.phase == "auto_cooldown"
+    # Mac immediately dropped from schedulable candidates; Win remains
+    cands = coord.select_candidates()
+    assert [(n.node_id, pid) for n, pid, _ in cands] == [("win", 1)]
+
+    # Still blocked at +3600s (1h)
+    clock[0] += 3600.0
+    coord.refresh_all_nodes()
+    assert fake_sub2.get_schedulable(101) is False
+    assert [(n.node_id, pid) for n, pid, _ in coord.select_candidates()] == [("win", 1)]
+
+    # 2. Cooldown expires at +7201s -> Hub automatically restores Sub2API switch & Mac rejoins in probation!
+    clock[0] += 3601.0
+    coord.refresh_all_nodes()
+    assert fake_sub2.get_schedulable(101) is True
+    assert coord.store.get_schedule_control("mac", 20) is None
+    cands_after = coord.select_candidates()
+    assert sorted((n.node_id, pid) for n, pid, _ in cands_after) == [("mac", 20), ("win", 1)]
+    assert mac_worker.recovery.in_probation(20) is True
+
+
+def test_cloud_hub_never_auto_opens_manual_off_or_quota_exhausted_or_3rd_strike(tmp_path, monkeypatch):
+    clock = [50_000.0]
+    monkeypatch.setattr("flow_adapter.recovery.time.time", lambda: clock[0])
+
+    _hub_client, hub_app, transport, _captured = _build_dual_node_cluster(tmp_path, monkeypatch)
+    coord = hub_app.extensions["flow_hub_coordinator"]
+    # Win (102) is manually turned OFF by administrator from the start!
+    fake_sub2 = _FakeSub2APIForHub({101: True, 102: False})
+    coord._sub2api = fake_sub2
+
+    mac_worker = transport.clients["mac"].application.extensions["flow_worker"]
+    win_worker = transport.clients["win"].application.extensions["flow_worker"]
+
+    # 1. Manually disabled account (Win 102) gets a local rejection and cools down -> NEVER claimed or opened!
+    win_worker.recovery.reject(1, category="unusual_activity")
+    coord.refresh_all_nodes()
+    assert coord.store.get_schedule_control("win", 1) is None
+    clock[0] += 7205.0
+    coord.refresh_all_nodes()
+    assert fake_sub2.get_schedulable(102) is False
+
+    # 2. Mac (101) hits cooldown, then admin manually toggles switch ON->OFF during cooldown -> Hub yields!
+    assert mac_worker.recovery.reject(20, category="unusual_activity") == 1
+    coord.refresh_all_nodes()
+    assert fake_sub2.get_schedulable(101) is False
+    # Simulate admin toggling ON then OFF in Sub2API UI (bumps revision while staying False)
+    fake_sub2.set_schedulable(101, True)
+    fake_sub2.set_schedulable(101, False)
+    clock[0] += 7205.0
+    coord.refresh_all_nodes()
+    assert fake_sub2.get_schedulable(101) is False
+    assert coord.store.get_schedule_control("mac", 20).phase == "manual_hold"
+
+    # Admin explicitly re-enables Mac (101) -> manual_hold cleared
+    fake_sub2.set_schedulable(101, True)
+    coord.refresh_all_nodes()
+    assert coord.store.get_schedule_control("mac", 20) is None
+    mac_worker.recovery.success(20)
+
+    # 3. Mac (101) hits 3rd consecutive UNUSUAL_ACTIVITY -> review_required=True -> NEVER auto-opens after 24h!
+    mac_worker.recovery.items["20"]["rejections"] = 2
+    count = mac_worker.recovery.reject(20, category="unusual_activity")
+    assert count == 3
+    mac_worker.recovery.set_review(20, None)
+    coord.refresh_all_nodes()
+    assert fake_sub2.get_schedulable(101) is False
+    assert coord.store.get_schedule_control("mac", 20).phase == "review_hold"
+
+    # Even 25 hours later, stays locked!
+    clock[0] += 90_000.0
+    coord.refresh_all_nodes()
+    assert fake_sub2.get_schedulable(101) is False
+    assert mac_worker.recovery.review_state(20).get("required") is True
+
+    # Admin explicitly re-enables 101 in Sub2API UI -> clears review_hold AND clears node review_required!
+    fake_sub2.set_schedulable(101, True)
+    coord.refresh_all_nodes()
+    assert fake_sub2.get_schedulable(101) is True
+    assert coord.store.get_schedule_control("mac", 20) is None
+    assert mac_worker.recovery.review_state(20) == {}
+    assert [(n.node_id, pid) for n, pid, _ in coord.select_candidates()] == [("mac", 20)]
+
+    # 4. Quota exhaustion during auto_cooldown upgrades to quota_hold and prevents auto-reopen
+    assert mac_worker.recovery.reject(20, category="unusual_activity") == 1
+    coord.refresh_all_nodes()
+    assert coord.store.get_schedule_control("mac", 20).phase == "auto_cooldown"
+    mac_worker.quota.update(20, 1050, 0, "flow_balance")  # 0 remaining -> available=False
+    clock[0] += 7205.0
+    coord.refresh_all_nodes()
+    assert fake_sub2.get_schedulable(101) is False
+    assert coord.store.get_schedule_control("mac", 20).phase == "quota_hold"
