@@ -928,7 +928,11 @@ def create_app(
                 "progress": job.progress,
                 "created_at": job.created_at,
                 "updated_at": job.updated_at,
-                "submitted": bool(job.submitted.is_set() or job.flow_media_id or job.generation_completed),
+                "submitted": bool(
+                    (not job.pre_submit_unbilled and job.submitted.is_set())
+                    or job.flow_media_id
+                    or job.generation_completed
+                ),
                 "pre_submit_unbilled": bool(job.pre_submit_unbilled),
                 "generation_completed": bool(job.generation_completed),
                 "cloud_cached": bool(job.cloud_cached),

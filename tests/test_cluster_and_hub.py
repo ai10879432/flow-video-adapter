@@ -736,3 +736,46 @@ def test_cloud_hub_never_auto_opens_manual_off_or_quota_exhausted_or_3rd_strike(
     coord.refresh_all_nodes()
     assert fake_sub2.get_schedulable(101) is False
     assert coord.store.get_schedule_control("mac", 20).phase == "quota_hold"
+
+
+def test_cloud_hub_cross_node_failover_succeeds_even_after_worker_finally_sets_event(tmp_path, monkeypatch):
+    hub_client, hub_app, _transport, captured_jobs = _build_dual_node_cluster(tmp_path, monkeypatch)
+    coord = hub_app.extensions["flow_hub_coordinator"]
+    coord.refresh_all_nodes()
+
+    # Put Mac on cooldown so initial job lands on Win
+    mac_worker = _transport.clients["mac"].application.extensions["flow_worker"]
+    mac_worker._cooldown.record_for(20, 300.0)
+    coord.refresh_all_nodes()
+
+    r = hub_client.post(
+        "/v1/videos/generations",
+        json={"model": "omni-1.2-flash", "prompt": "Cross-node unbilled failover test", "duration": 5},
+        headers={"Authorization": "Bearer win-tok-1"},
+    )
+    assert r.status_code == 202
+    jid = r.get_json()["id"]
+    assert jid.startswith("flow-win-")
+
+    # Simulate FlowWorker._run failing unbilled (e.g. UNUSUAL_ACTIVITY or zero-RPC submit hang)
+    # where `finally:` calls `job.submitted.set()` to wake local waiters while `pre_submit_unbilled=True`.
+    win_worker, win_job = captured_jobs[jid]
+    win_job.status = "failed"
+    win_job.progress = 100
+    win_job.error = "WAF rejection (HTTP 403): PUBLIC_ERROR_UNUSUAL_ACTIVITY"
+    win_job.error_category = "unusual_activity"
+    win_job.pre_submit_unbilled = True
+    win_job.submitted.set()
+    win_worker.store.save(win_job)
+
+    # Clear Mac cooldown so Mac can accept the cross-node failover on poll!
+    mac_worker._cooldown.record_for(20, 0.0)
+    coord.refresh_all_nodes()
+
+    poll = hub_client.get(f"/v1/videos/{jid}", headers={"Authorization": "Bearer win-tok-1"})
+    assert poll.status_code == 200
+    pdata = poll.get_json()
+    assert pdata["node_id"] == "mac"
+    assert pdata["status"] in {"queued", "in_progress"}
+    rec = coord.store.get_job(jid)
+    assert rec is not None and rec.owner_node_id == "mac" and rec.reassigned_count == 1

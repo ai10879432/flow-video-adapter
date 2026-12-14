@@ -2068,12 +2068,6 @@ class FlowWorker:
                                 job.id,
                                 account.profile_id,
                             )
-                elif confirmed_unsent_submit:
-                    logging.warning(
-                        "flow.submit.confirmed_unsent_no_rpc job_id=%s profile_id=%s",
-                        job.id,
-                        account.profile_id,
-                    )
                     try:
                         text = await page.locator("body").inner_text(timeout=3000)
                     except Exception:
@@ -2085,6 +2079,12 @@ class FlowWorker:
                         raise MinorsPolicyError(f"{exc}; {MINORS_POLICY_MESSAGE}") from exc
                     if prominent_people_policy_count(text) > prominent_people_policy_count(baseline_text):
                         raise ProminentPeoplePolicyError(f"{exc}; {PROMINENT_PEOPLE_POLICY_MESSAGE}") from exc
+                elif confirmed_unsent_submit:
+                    logging.warning(
+                        "flow.submit.confirmed_unsent_no_rpc job_id=%s profile_id=%s",
+                        job.id,
+                        account.profile_id,
+                    )
                 raise
             finally:
                 if transport is not None:
