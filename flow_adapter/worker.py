@@ -51,7 +51,10 @@ from .pacing import PacingPolicy, ProfilePacing
 from .recovery import MANUAL_REVIEW_AFTER
 from .asset_cache import AssetCache
 from .engine import async_playwright_for
+from . import page_guard
 from .gflow_compat import (
+    KNOWN_NON_SUBMIT_RPCS,
+    KNOWN_SUBMIT_RPCS,
     JobRunScope,
     _CAPTURE_RPC_FETCH_JS,
     UploadDiagnosticError,
@@ -165,6 +168,8 @@ def classify_error(exc: BaseException) -> str:
     if (getattr(exc, "status", None) == 403 or getattr(exc, "status_code", None) == 403
             or re.search(r"(?:http(?:_status)?[ :=]*|status[ :=]+)403\b", str(exc), re.I)):
         return "http_403"
+    if is_unsent_submit_timeout(exc):
+        return "network_error"
     if not is_ambiguous_submit_timeout(exc) and (
         isinstance(exc, IXBrowserError)
         or any(marker in str(exc) for marker in _NETWORK_ERROR_MARKERS)
@@ -261,13 +266,54 @@ def _attach_flow_rpc_diagnostics(
     return detach
 
 
+_SUBMIT_TIMEOUT_SEEN_RE = re.compile(
+    r"no ([A-Za-z0-9/]+) (?:reply|request[^\n]*?) within \d+(?:\.\d+)?s of clicking submit"
+    r".*?\(rpcs seen:\s*([^)]+)\)",
+    re.IGNORECASE,
+)
+
+
 def is_ambiguous_submit_timeout(exc: BaseException) -> bool:
     """A click may have spent credits even though its reply was not observed."""
     msg = str(exc)
     return (
         "no YhhmEf/eb1hJf/MZZa6b/nprQif reply" in msg
+        or "no submit request ever left the page" in msg
         or "submit reply arrived but its body was unreadable" in msg
     )
+
+
+def is_unsent_submit_timeout(exc: BaseException) -> bool:
+    """Return True iff a submit timeout provably transmitted zero generation submit RPCs.
+
+    Flow clears the composer box immediately on clicking ``arrow_forward`` (sending
+    ``WuwhI``) *before* ``grecaptcha.enterprise.execute()`` completes and *before*
+    ``YhhmEf``/``eb1hJf``/``MZZa6b``/``nprQif`` leaves Chromium. When the wire
+    observer recorded only known non-submit read/telemetry RPCs (e.g.
+    ``rpcs seen: HTrJv, WuwhI, nzlxg`` or ``rpcs seen: none``), Flow's generation
+    backend never received a submit request and 0 credits were spent.
+    """
+    if bool(getattr(exc, "submit_request_never_sent", False)):
+        return True
+    msg = str(exc)
+    if "no submit request ever left the page" in msg:
+        return True
+    if "submit reply arrived but its body was unreadable" in msg:
+        return False
+    match = _SUBMIT_TIMEOUT_SEEN_RE.search(msg)
+    if not match:
+        return False
+    expected = {tok.strip() for tok in match.group(1).split("/") if tok.strip()}
+    seen = {
+        tok.strip()
+        for tok in match.group(2).split(",")
+        if tok.strip() and tok.strip().lower() != "none"
+    }
+    if seen & (expected | KNOWN_SUBMIT_RPCS):
+        return False
+    # Fail-closed: treat any unrecognized RPC id as potentially billed so a
+    # future Flow submit RPC rename never triggers an automatic resubmit.
+    return seen.issubset(KNOWN_NON_SUBMIT_RPCS)
 
 
 async def _composer_retains_unsent_prompt(page: Any, prompt: str) -> bool:
@@ -1789,37 +1835,92 @@ class FlowWorker:
                 except Exception:
                     baseline_text = ""
                 baseline_rejections = _unusual_activity_count(baseline_text)
-                detach_rpc_diagnostics = _attach_flow_rpc_diagnostics(
-                    page, job_id=job.id, profile_id=account.profile_id
-                )
-                with job_run_scope(run_scope):
-                    generation = asyncio.create_task(
-                        transport.generate_video(
-                            request=request,
-                            project_id=request_project_id,
-                            out_dir=self.store.videos_dir,
-                            poll_timeout_s=float(self.config.poll_timeout_seconds),
-                            download=True,
-                            on_started=on_started,
-                        )
-                    )
-                    rejection_watch = asyncio.create_task(
-                        _watch_flow_rejection(page, baseline_rejections)
+                result = None
+                for submit_attempt in range(2):
+                    detach_rpc_diagnostics = _attach_flow_rpc_diagnostics(
+                        page, job_id=job.id, profile_id=account.profile_id
                     )
                     try:
-                        done, _ = await asyncio.wait(
-                            {generation, rejection_watch},
-                            return_when=asyncio.FIRST_COMPLETED,
+                        with job_run_scope(run_scope):
+                            generation = asyncio.create_task(
+                                transport.generate_video(
+                                    request=request,
+                                    project_id=request_project_id,
+                                    out_dir=self.store.videos_dir,
+                                    poll_timeout_s=float(self.config.poll_timeout_seconds),
+                                    download=True,
+                                    on_started=on_started,
+                                )
+                            )
+                            rejection_watch = asyncio.create_task(
+                                _watch_flow_rejection(page, baseline_rejections)
+                            )
+                            try:
+                                done, _ = await asyncio.wait(
+                                    {generation, rejection_watch},
+                                    return_when=asyncio.FIRST_COMPLETED,
+                                )
+                                if rejection_watch in done:
+                                    await rejection_watch
+                                result = await generation
+                                break
+                            finally:
+                                detach_rpc_diagnostics()
+                                for task in (generation, rejection_watch):
+                                    if not task.done():
+                                        task.cancel()
+                                await asyncio.gather(
+                                    generation, rejection_watch, return_exceptions=True
+                                )
+                    except Exception as attempt_exc:
+                        can_reload_retry = (
+                            submit_attempt == 0
+                            and is_unsent_submit_timeout(attempt_exc)
+                            and submitted_at is None
+                            and not job.flow_media_id
+                            and not job.generation_completed
+                            and not job.submitted.is_set()
                         )
-                        if rejection_watch in done:
-                            await rejection_watch
-                        result = await generation
-                    finally:
-                        detach_rpc_diagnostics()
-                        for task in (generation, rejection_watch):
-                            if not task.done():
-                                task.cancel()
-                        await asyncio.gather(generation, rejection_watch, return_exceptions=True)
+                        if not can_reload_retry:
+                            raise
+                        reload_url = (
+                            f"https://flow.google.com/project/{request_project_id}"
+                            if request_project_id
+                            else (project_url or str(getattr(page, "url", "") or ""))
+                        )
+                        logging.warning(
+                            "flow.submit.reloading_after_unsent_click job_id=%s profile_id=%s url=%s err=%s",
+                            job.id,
+                            account.profile_id,
+                            reload_url,
+                            str(attempt_exc)[:240],
+                        )
+                        try:
+                            if reload_url and callable(getattr(page, "goto", None)):
+                                await page.goto(
+                                    reload_url,
+                                    wait_until="domcontentloaded",
+                                    timeout=45_000,
+                                )
+                            await page_guard.prepare_editor(
+                                page, at="reload_after_unsent_submit"
+                            )
+                            try:
+                                baseline_text = await page.locator("body").inner_text(
+                                    timeout=3000
+                                )
+                            except Exception:
+                                baseline_text = ""
+                            baseline_rejections = _unusual_activity_count(baseline_text)
+                        except Exception as reload_exc:
+                            logging.warning(
+                                "flow.submit.reload_failed job_id=%s profile_id=%s err=%s",
+                                job.id,
+                                account.profile_id,
+                                str(reload_exc)[:200],
+                            )
+                            raise attempt_exc from reload_exc
+                assert result is not None
                 status = result.status
                 if not status.succeeded or (result.local_path is None and not run_scope.cloud_cached):
                     detail = status.error_message or "; ".join(status.failure_reasons) or "Flow generation failed"
@@ -1944,25 +2045,35 @@ class FlowWorker:
                         self.recovery.success(account.profile_id)
                         return
 
+                unbilled_submit_candidate = (
+                    is_ambiguous_submit_timeout(exc)
+                    and submitted_at is None
+                    and not job.flow_media_id
+                    and not job.generation_completed
+                    and not job.submitted.is_set()
+                )
+                if unbilled_submit_candidate and is_unsent_submit_timeout(exc):
+                    confirmed_unsent_submit = True
                 # status=4 loses Flow's user-visible policy reason. Read only
                 # the current job's project, never infer policy from status 4.
                 if page is not None and request_project_id and request_project_id in page.url:
-                    if (
-                        is_ambiguous_submit_timeout(exc)
-                        and submitted_at is None
-                        and not job.flow_media_id
-                        and not job.generation_completed
-                        and not job.submitted.is_set()
-                    ):
-                        confirmed_unsent_submit = await _composer_retains_unsent_prompt(
+                    if unbilled_submit_candidate:
+                        retained_draft = await _composer_retains_unsent_prompt(
                             page, request.prompt
                         )
+                        confirmed_unsent_submit = confirmed_unsent_submit or retained_draft
                         if confirmed_unsent_submit:
                             logging.warning(
                                 "flow.submit.confirmed_unsent_stream_drop job_id=%s profile_id=%s",
                                 job.id,
                                 account.profile_id,
                             )
+                elif confirmed_unsent_submit:
+                    logging.warning(
+                        "flow.submit.confirmed_unsent_no_rpc job_id=%s profile_id=%s",
+                        job.id,
+                        account.profile_id,
+                    )
                     try:
                         text = await page.locator("body").inner_text(timeout=3000)
                     except Exception:
@@ -2007,7 +2118,11 @@ class FlowWorker:
             reassign_to = None
             if pre_submit_unbilled:
                 if category == "unusual_activity":
-                    reassign_to = self._reassignment_target(job, account, max_reassignments=1)
+                    reassign_to = self._reassignment_target(
+                        job,
+                        account,
+                        max_reassignments=2 if confirmed_unsent_submit else 1,
+                    )
                 elif category == "quota_exhausted":
                     snapshot = self.quota.exhausted(account.profile_id, account.quota_total)
                     await asyncio.to_thread(self._halt_for_quota, account, snapshot, "insufficient_credits_error")
@@ -2021,11 +2136,19 @@ class FlowWorker:
                     except Exception:
                         logging.exception("flow.quota_exhausted_mirror_failed profile_id=%s", account.profile_id)
                     quota_already_halted = True
-                    reassign_to = self._reassignment_target(job, account, max_reassignments=1)
+                    reassign_to = self._reassignment_target(
+                        job,
+                        account,
+                        max_reassignments=2 if confirmed_unsent_submit else 1,
+                    )
                 elif category == "model_quota_reached":
                     req_model = str(job.request.get("model") or "video")
                     self.record_model_pool_exhausted(account.profile_id, req_model)
-                    reassign_to = self._reassignment_target(job, account, max_reassignments=1)
+                    reassign_to = self._reassignment_target(
+                        job,
+                        account,
+                        max_reassignments=2 if confirmed_unsent_submit else 1,
+                    )
                 elif category in {"network_error", "upload_error", "ui_drift"}:
                     if category in {"network_error", "ui_drift"}:
                         cooldown_s = (
@@ -2043,7 +2166,11 @@ class FlowWorker:
                             )
                         except OSError:
                             logging.exception("flow.profile.cooldown_save_failed profile_id=%s", account.profile_id)
-                    reassign_to = self._reassignment_target(job, account, max_reassignments=1)
+                    reassign_to = self._reassignment_target(
+                        job,
+                        account,
+                        max_reassignments=2 if confirmed_unsent_submit else 1,
+                    )
             if reassign_to is not None and not job.request.get("_disable_local_reassign"):
                 self._reassign_rejected_job(job, account, reassign_to, exc, reason=category)
                 if category == "unusual_activity":

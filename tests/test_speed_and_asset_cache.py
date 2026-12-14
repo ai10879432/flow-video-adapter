@@ -481,3 +481,111 @@ def test_rebalance_waiting_job_and_lock_wait_jump_to_idle_profile(tmp_path: Path
     assert worker._rebalance_waiting_job(queued_short, accounts[0], 30.0) is False
     assert queued_short.profile_id == 1
     assert started_on == []
+
+
+def test_is_unsent_submit_timeout_distinguishes_zero_rpc_from_dispatched_or_unknown():
+    from flow_adapter.gflow_compat import SubmitRequestNeverDispatchedError
+    from flow_adapter.worker import (
+        classify_error,
+        is_ambiguous_submit_timeout,
+        is_unsent_submit_timeout,
+    )
+
+    # 1. Exact win2 2026-12-14 stale-tab failure: composer cleared & WuwhI sent,
+    #    but YhhmEf never left Chromium (0 credits spent -> safe to reload/retry)
+    unsent_live = RuntimeError(
+        "Transport strategy timed out: migrated host: no YhhmEf/eb1hJf/MZZa6b/nprQif "
+        "reply within 120s of clicking submit (rpcs seen: HTrJv, WuwhI, nzlxg)"
+    )
+    assert is_ambiguous_submit_timeout(unsent_live) is True
+    assert is_unsent_submit_timeout(unsent_live) is True
+    assert classify_error(unsent_live) == "network_error"
+
+    # 2. Fast watchdog exception and "rpcs seen: none" -> confirmed unsent
+    fast_exc = SubmitRequestNeverDispatchedError(
+        "migrated host: no YhhmEf/eb1hJf/MZZa6b/nprQif request left the page within 32s "
+        "of clicking submit — no submit request ever left the page (rpcs seen: WuwhI)"
+    )
+    assert is_ambiguous_submit_timeout(fast_exc) is True
+    assert is_unsent_submit_timeout(fast_exc) is True
+    assert classify_error(fast_exc) == "network_error"
+
+    none_seen = RuntimeError(
+        "migrated host: no YhhmEf/eb1hJf/MZZa6b/nprQif reply within 120s of clicking submit (rpcs seen: none)"
+    )
+    assert is_unsent_submit_timeout(none_seen) is True
+
+    # 3. 2026-12-10 timeout where YhhmEf DID leave the browser -> genuinely ambiguous (NEVER resubmit)
+    billed_ambiguous = RuntimeError(
+        "Transport strategy timed out: migrated host: no YhhmEf/eb1hJf/MZZa6b/nprQif "
+        "reply within 120s of clicking submit (rpcs seen: HTrJv, WuwhI, YhhmEf, nzlxg)"
+    )
+    assert is_ambiguous_submit_timeout(billed_ambiguous) is True
+    assert is_unsent_submit_timeout(billed_ambiguous) is False
+    assert classify_error(billed_ambiguous) == "generation_error"
+
+    # 4. Lost reply body -> genuinely ambiguous
+    lost_body = RuntimeError("migrated host: the MZZa6b submit reply arrived but its body was unreadable")
+    assert is_unsent_submit_timeout(lost_body) is False
+
+    # 5. Unrecognized future RPC ID -> fail-closed against Flow renaming submit RPCs
+    unknown_rpc = RuntimeError(
+        "migrated host: no YhhmEf/eb1hJf/MZZa6b/nprQif reply within 120s of clicking submit "
+        "(rpcs seen: WuwhI, FutureSubmit99)"
+    )
+    assert is_unsent_submit_timeout(unknown_rpc) is False
+
+    # 6. Bare message without rpcs seen telemetry -> fail-closed
+    bare_timeout = RuntimeError("migrated host: no YhhmEf/eb1hJf/MZZa6b/nprQif reply within 120s")
+    assert is_unsent_submit_timeout(bare_timeout) is False
+
+
+def test_ensure_editor_reloads_long_idle_project_tab(monkeypatch):
+    import flow_adapter.gflow_compat as gc
+    from gflow_cli.api.transports.migrated_composer import MigratedComposer
+
+    gc.install()
+    navigations = []
+    fake_age = {"idleMs": 10_000, "ageMs": 20_000}
+
+    async def fake_eval(_page, expr, arg=None):
+        if "idleMs" in expr:
+            return dict(fake_age)
+        return None
+
+    monkeypatch.setattr(gc, "main_world_evaluate", fake_eval)
+    monkeypatch.setattr(gc.page_guard, "prepare_editor", lambda *a, **k: asyncio.sleep(0))
+    monkeypatch.setattr(gc.page_guard, "dismiss_popups", lambda *a, **k: asyncio.sleep(0))
+    monkeypatch.setattr(gc.page_guard, "prefer_classic_composer", lambda *a, **k: asyncio.sleep(0))
+
+    class FakeTrigger:
+        @property
+        def first(self):
+            return self
+
+        async def wait_for(self, **kw):
+            return None
+
+        async def count(self):
+            return 0
+
+    class FakePage:
+        url = "https://flow.google.com/project/proj-123"
+
+        async def goto(self, target, **kw):
+            navigations.append(target)
+
+        def locator(self, _sel):
+            return FakeTrigger()
+
+    comp = MigratedComposer()
+    page = FakePage()
+
+    # Fresh warm tab (10s idle): no reload
+    asyncio.run(comp.ensure_editor(page, "proj-123", timeout_s=5.0))
+    assert navigations == []
+
+    # Stale 24-hour-idle tab: proactively reloaded before typing prompt
+    fake_age["idleMs"] = 24 * 3600 * 1000
+    asyncio.run(comp.ensure_editor(page, "proj-123", timeout_s=5.0))
+    assert navigations == ["https://flow.google.com/project/proj-123"]

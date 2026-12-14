@@ -17,10 +17,60 @@ from typing import Any, Callable
 os.environ.setdefault("GFLOW_CLI_TELEMETRY", "0")
 os.environ.setdefault("GFLOW_CLI_UPDATE_CHECK", "0")
 
-from gflow_cli.errors import MediaUploadRejectedError
+from gflow_cli.errors import MediaUploadRejectedError, TransportTimeoutError
 
 from . import asset_cache, humanize, page_guard
 from .platform_keys import move_to_end_shortcut, select_all_shortcut
+
+
+KNOWN_SUBMIT_RPCS: frozenset[str] = frozenset(
+    {"YhhmEf", "eb1hJf", "MZZa6b", "nprQif", "fZytfe", "ogiZ0b"}
+)
+KNOWN_NON_SUBMIT_RPCS: frozenset[str] = frozenset(
+    {
+        "WuwhI",
+        "HTrJv",
+        "nzlxg",
+        "DTaVef",
+        "o30O0e",
+        "UpteDb",
+        "eAenfb",
+        "Zzl0ze",
+        "jwpduf",
+        "as29s",
+        "maseQ",
+        "jHPbke",
+        "o8DA4",
+        "SPrCad",
+        "p0UkFb",
+        "rqZuUc",
+        "uwAyfb",
+        "tRARke",
+        "yBhWQ",
+        "mrlkwd",
+        "qJcgMc",
+        "ve2Lsc",
+        "NfrxTb",
+        "Yizz8d",
+        "cPZSdc",
+        "KV2T2d",
+        "LPzVkd",
+        "ngNC2",
+    }
+)
+_STALE_EDITOR_IDLE_MS = 30 * 60 * 1000
+_STALE_EDITOR_MAX_AGE_MS = 2 * 60 * 60 * 1000
+_SUBMIT_DISPATCH_WATCHDOG_S = 32.0
+_CHECK_EDITOR_AGE_JS = """() => {
+    const now = Date.now();
+    const origin = Number((typeof performance !== 'undefined' && performance.timeOrigin) || now);
+    const prev = Number(window.__flowAdapterLastActiveAt || origin);
+    window.__flowAdapterLastActiveAt = now;
+    return {
+        idleMs: Math.max(0, now - prev),
+        ageMs: Math.max(0, now - origin),
+    };
+}"""
 
 
 _R2V_DURATION_LOCK = threading.Lock()
@@ -74,6 +124,14 @@ class UploadDiagnosticError(MediaUploadRejectedError):
     def __init__(self, cause: BaseException, diagnostics: dict):
         super().__init__(detail=str(cause), status=getattr(cause, "status", None))
         self.diagnostics = diagnostics
+
+
+class SubmitRequestNeverDispatchedError(TransportTimeoutError):
+    submit_request_never_sent = True
+
+    def __init__(self, detail: str):
+        super().__init__(detail=detail)
+        self.submit_request_never_sent = True
 
 
 
@@ -989,8 +1047,11 @@ async def _upload_with_reconciliation(original: Any, self: Any, page: Any, proje
             dialogs, replies = [], []
             inspection_errors.append(type(inspection_error).__name__)
         if not replies and "no maseQ reply" in str(exc):
-            for retry_idx in range(1, 4):
+            max_retries = 1 if "no upload request ever left the page" in str(exc) else 3
+            for retry_idx in range(1, max_retries + 1):
                 logging.warning("flow.upload_retrying_transient_miss attempt=%s name=%s", retry_idx, name)
+                with contextlib.suppress(Exception):
+                    await page_guard.dismiss_popups(page, at="upload_retry")
                 await _wait_jitter(page, 4000, variance=0.3)
                 await main_world_evaluate(page, _CAPTURE_RPC_FETCH_JS)
                 try:
@@ -1159,6 +1220,28 @@ def _install_page_guard() -> None:
             logging.info("migrated.navigate url=%s", target)
             await page.goto(target, wait_until="domcontentloaded", timeout=45_000)
             navigated = True
+        else:
+            try:
+                age_info = await main_world_evaluate(page, _CHECK_EDITOR_AGE_JS)
+            except Exception:
+                age_info = None
+            if isinstance(age_info, dict):
+                idle_ms = int(age_info.get("idleMs") or 0)
+                age_ms = int(age_info.get("ageMs") or 0)
+                if idle_ms >= _STALE_EDITOR_IDLE_MS or age_ms >= _STALE_EDITOR_MAX_AGE_MS:
+                    logging.info(
+                        "migrated.reload_stale_editor url=%s idle_s=%d age_s=%d",
+                        target,
+                        idle_ms // 1000,
+                        age_ms // 1000,
+                    )
+                    await page.goto(target, wait_until="domcontentloaded", timeout=45_000)
+                    navigated = True
+        if navigated:
+            with contextlib.suppress(Exception):
+                await main_world_evaluate(
+                    page, "() => { window.__flowAdapterLastActiveAt = Date.now(); }"
+                )
         current_url = str(getattr(page, "url", "") or "")
         if "/404" in current_url or "reason=project" in current_url:
             raise RuntimeError(f"Flow project not found (404): {current_url}")
@@ -1545,7 +1628,70 @@ def install() -> None:
         # because CDP lost its response body: that can double-bill a generation.
         await main_world_evaluate(page, _CAPTURE_RPC_FETCH_JS)
         await _wait_jitter(page, 2400, variance=0.45)
+        expected_submit_rpcs = tuple(
+            kwargs.get("submit_rpcs") or ("YhhmEf", "eb1hJf", "MZZa6b", "nprQif")
+        )
+        active_submit_rpcs = KNOWN_SUBMIT_RPCS | set(expected_submit_rpcs)
+        seen_outgoing_rpcs: set[str] = set()
+        submit_dispatched = asyncio.Event()
+        can_watch_requests = callable(getattr(page, "on", None)) and callable(
+            getattr(page, "remove_listener", None)
+        )
+
+        def _on_outgoing_request(request: Any) -> None:
+            try:
+                url = str(getattr(request, "url", "") or "")
+                if "batchexecute" not in url:
+                    return
+                body = migrated_composer.request_body(request)
+                rpcid = migrated_composer.url_rpcid(url) or migrated_composer.body_rpcid(body)
+                if rpcid is not None:
+                    seen_outgoing_rpcs.add(rpcid)
+                if (
+                    rpcid is None
+                    or rpcid in active_submit_rpcs
+                    or rpcid not in KNOWN_NON_SUBMIT_RPCS
+                ):
+                    submit_dispatched.set()
+            except Exception:
+                # Fail-closed: never misclassify an uninspectable request as unsent.
+                submit_dispatched.set()
+
+        if can_watch_requests:
+            page.on("request", _on_outgoing_request)
         try:
+            poll_budget = float(kwargs.get("poll_timeout_s") or 0.0)
+            if can_watch_requests and poll_budget > _SUBMIT_DISPATCH_WATCHDOG_S:
+                submit_task = asyncio.create_task(
+                    original_submit_and_observe(self, page, **kwargs)
+                )
+                dispatched_task = asyncio.create_task(submit_dispatched.wait())
+                try:
+                    done, _ = await asyncio.wait(
+                        {submit_task, dispatched_task},
+                        timeout=_SUBMIT_DISPATCH_WATCHDOG_S,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if submit_task in done or submit_dispatched.is_set():
+                        return await submit_task
+                    submit_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await submit_task
+                    seen_text = ", ".join(sorted(seen_outgoing_rpcs)) or "none"
+                    raise SubmitRequestNeverDispatchedError(
+                        f"migrated host: no {'/'.join(expected_submit_rpcs)} request left the page "
+                        f"within {_SUBMIT_DISPATCH_WATCHDOG_S:.0f}s of clicking submit — "
+                        f"no submit request ever left the page (rpcs seen: {seen_text})"
+                    )
+                finally:
+                    if not dispatched_task.done():
+                        dispatched_task.cancel()
+                        with contextlib.suppress(BaseException):
+                            await dispatched_task
+                    if not submit_task.done():
+                        submit_task.cancel()
+                        with contextlib.suppress(BaseException):
+                            await submit_task
             return await original_submit_and_observe(self, page, **kwargs)
         except Exception as exc:
             from .policy_errors import (
@@ -1559,6 +1705,17 @@ def install() -> None:
                 replies = await main_world_evaluate(page, "() => window.__flowAdapterSubmitReplies || []")
             except Exception:
                 replies = []
+
+            if (
+                can_watch_requests
+                and not submit_dispatched.is_set()
+                and not replies
+                and "no YhhmEf/eb1hJf/MZZa6b/nprQif reply" in str(exc)
+            ):
+                try:
+                    exc.submit_request_never_sent = True  # type: ignore[attr-defined]
+                except Exception:
+                    pass
 
             for item in replies:
                 body_txt = str(item.get("body") or "")
@@ -1579,10 +1736,13 @@ def install() -> None:
                     model=model_val,
                 ) from exc
 
-            if "no YhhmEf/eb1hJf/MZZa6b/nprQif reply" in str(exc):
+            if (
+                "no YhhmEf/eb1hJf/MZZa6b/nprQif reply" in str(exc)
+                or "no submit request ever left the page" in str(exc)
+            ):
                 try:
                     logging.warning(
-                        "migrated.submit_reply_diagnostic replies=%s",
+                        "migrated.submit_reply_diagnostic replies=%s dispatched=%s seen_out=%s",
                         [
                             {
                                 "rpc": item.get("rpc") or _rpcid(str(item.get("url", ""))),
@@ -1590,10 +1750,16 @@ def install() -> None:
                             }
                             for item in replies
                         ],
+                        submit_dispatched.is_set(),
+                        sorted(seen_outgoing_rpcs),
                     )
                 except Exception:
                     logging.warning("migrated.submit_reply_diagnostic unavailable")
             raise
+        finally:
+            if can_watch_requests:
+                with contextlib.suppress(Exception):
+                    page.remove_listener("request", _on_outgoing_request)
 
     async def send_prompt(self: Any, page: Any, prompt: str, *, append: bool = False) -> None:
         # Leave a short variable pause after settings/references settle before
