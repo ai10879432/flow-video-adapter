@@ -552,3 +552,51 @@ def test_clear_stale_frame_chips_and_extension_backend_guard():
     ext = ExtensionBackend(extension_id="ext", downloads_root=Path("."))
     with pytest.raises(RuntimeError, match="gflow-cli"):
         asyncio.run(ext.prepare(None, {"mode": "i2v", "prompt": "hi"}, "flow-1"))
+
+
+def test_webp_gif_bmp_inputs_auto_transcode_to_deterministic_png(tmp_path: Path):
+    import hashlib
+    import io
+    from PIL import Image
+    from flow_adapter.gemini_video import decode_image_input
+
+    # 1. RGBA WebP (including mislabeled as image/jpeg) -> lossless RGBA .png with deterministic SHA-256
+    buf_webp = io.BytesIO()
+    img_rgba = Image.new("RGBA", (48, 32), (20, 140, 240, 180))
+    img_rgba.save(buf_webp, format="WEBP", lossless=True)
+    webp_b64 = base64.b64encode(buf_webp.getvalue()).decode("ascii")
+
+    out1 = decode_image_input(
+        f"data:image/webp;base64,{webp_b64}",
+        tmp_path / "ref-1",
+        field_name="referenceImages[0]",
+    )
+    out2 = decode_image_input(
+        {"bytesBase64Encoded": webp_b64, "mimeType": "image/jpeg"},
+        tmp_path / "ref-2",
+        field_name="referenceImages[1]",
+    )
+    assert out1.suffix == ".png"
+    assert out2.suffix == ".png"
+    assert out1.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert hashlib.sha256(out1.read_bytes()).hexdigest() == hashlib.sha256(out2.read_bytes()).hexdigest()
+    with Image.open(out1) as decoded_png:
+        assert decoded_png.format == "PNG"
+        assert decoded_png.size == (48, 32)
+        assert decoded_png.mode == "RGBA"
+
+    # 2. GIF & BMP -> normalized .png
+    for fmt in ("GIF", "BMP"):
+        buf = io.BytesIO()
+        Image.new("RGB", (24, 24), (200, 80, 40)).save(buf, format=fmt)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        out = decode_image_input(b64, tmp_path / f"img-{fmt.lower()}", field_name="image")
+        assert out.suffix == ".png"
+        assert out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+    # 3. Native magic-byte PNG and JPEG pass through untouched without altering bytes
+    p_png = decode_image_input(PNG_B64, tmp_path / "native-png", field_name="image")
+    p_jpg = decode_image_input(JPEG_B64, tmp_path / "native-jpg", field_name="lastFrame")
+    assert p_png.suffix == ".png" and p_png.read_bytes() == PNG_BYTES
+    assert p_jpg.suffix == ".jpg" and p_jpg.read_bytes() == JPEG_BYTES
+

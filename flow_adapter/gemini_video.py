@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
+import logging
 import math
 import mimetypes
 import re
@@ -332,6 +334,58 @@ def validate_image_input(value: Any, *, field_name: str, allow_ref_wrapper: bool
     _extract_image_spec(value, field_name=field_name, allow_ref_wrapper=allow_ref_wrapper)
 
 
+def _transcode_non_png_jpeg_to_png(
+    data: bytes,
+    orig_suffix: str,
+    *,
+    field_name: str,
+) -> tuple[bytes, str]:
+    """Ensure every image uploaded to Google Flow's file chooser is real PNG or JPEG.
+
+    Flow's web `<input type="file">` silently ignores `.webp`, `.gif`, `.bmp`, and `.tiff`
+    files without firing the `maseQ` upload RPC. Real magic-byte PNG and JPEG buffers pass
+    through untouched (preserving exact bytes and `AssetCache` SHA-256 hashes); all other
+    raster image formats are losslessly normalized to deterministic PNG via Pillow.
+    """
+    magic = _extension_from_magic(data)
+    if magic == ".png":
+        return data, ".png"
+    if magic == ".jpg":
+        return data, ".jpg"
+
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            if getattr(img, "is_animated", False):
+                img.seek(0)
+            frame = ImageOps.exif_transpose(img)
+            if frame.mode in {"RGBA", "LA"} or (
+                frame.mode == "P" and "transparency" in frame.info
+            ):
+                normalized = frame.convert("RGBA")
+            elif frame.mode in {"RGB", "L"}:
+                normalized = frame.copy()
+            else:
+                normalized = frame.convert("RGB")
+            out = io.BytesIO()
+            normalized.save(out, format="PNG", compress_level=6)
+            png_bytes = out.getvalue()
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise ValueError(
+            f"{field_name} could not be decoded as a supported image ({orig_suffix}): {exc}"
+        ) from exc
+
+    logging.info(
+        "flow.image_input.transcoded_to_png field=%s orig_ext=%s orig_bytes=%s png_bytes=%s",
+        field_name,
+        magic or orig_suffix,
+        len(data),
+        len(png_bytes),
+    )
+    return png_bytes, ".png"
+
+
 def decode_image_input(
     value: Any,
     target: Path,
@@ -367,6 +421,7 @@ def decode_image_input(
         data = base64.b64decode(payload, validate=True)
         suffix = _extension_from_magic(data) or _extension_from_mime(mime_type) or ".png"
 
+    data, suffix = _transcode_non_png_jpeg_to_png(data, suffix, field_name=field_name)
     final = target.with_suffix(suffix[:8])
     final.write_bytes(data)
     return final
