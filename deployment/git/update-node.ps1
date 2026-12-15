@@ -124,8 +124,48 @@ if ((Test-Path -LiteralPath $legacyDeployJson) -and (Test-Path -LiteralPath $leg
 
     $frpcExe = Join-Path $root "frpc.exe"
     $frpcCfg = Join-Path $dataDir "frpc.toml"
+
+    # 自动将旧云端 IP (154.64.246.202) 迁移切换至新 10G 云端服务器 IP (179.253.229.137)
+    $frpcMigrated = $false
+    $activeFrpcProcs = Get-CimInstance Win32_Process -Filter "Name = 'frpc.exe'" -ErrorAction SilentlyContinue
+    $candidateCfgs = [System.Collections.Generic.List[string]]::new()
+    foreach ($cand in @($frpcCfg, (Join-Path $root "frpc.toml"), (Join-Path $root "deployment\frpc.toml"))) {
+        if (Test-Path -LiteralPath $cand) { [void]$candidateCfgs.Add($cand) }
+    }
+    foreach ($fp in $activeFrpcProcs) {
+        if ($fp.ExecutablePath -and (Test-Path -LiteralPath $fp.ExecutablePath)) {
+            $frpcExe = $fp.ExecutablePath
+        }
+        if ($fp.CommandLine -match '-c\s+"?([^"\s]+frpc[^"\s]*\.toml)"?') {
+            $cmdCfg = $Matches[1]
+            if (-not [System.IO.Path]::IsPathRooted($cmdCfg)) {
+                $cmdCfg = Join-Path $root $cmdCfg
+            }
+            if ((Test-Path -LiteralPath $cmdCfg) -and (-not $candidateCfgs.Contains($cmdCfg))) {
+                [void]$candidateCfgs.Add($cmdCfg)
+            }
+        }
+    }
+    foreach ($cfgFile in $candidateCfgs) {
+        $rawToml = Get-Content -LiteralPath $cfgFile -Raw -Encoding UTF8
+        if ($rawToml -match '154\.64\.246\.202') {
+            $updatedToml = $rawToml -replace '154\.64\.246\.202', '179.253.229.137'
+            [System.IO.File]::WriteAllText($cfgFile, $updatedToml, (New-Object System.Text.UTF8Encoding($false)))
+            Write-Host "  [云端迁移] 已自动将 $cfgFile 中的 serverAddr 更新为 179.253.229.137" -ForegroundColor Yellow
+            $frpcCfg = $cfgFile
+            $frpcMigrated = $true
+        }
+    }
+    if ($frpcMigrated -and $activeFrpcProcs) {
+        foreach ($fp in $activeFrpcProcs) {
+            Write-Host "  正在重启旧 frpc 穿透进程 (PID=$($fp.ProcessId)) 以连接新云服务器..." -ForegroundColor Yellow
+            Stop-Process -Id $fp.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+        Start-Sleep -Seconds 1
+    }
+
     if ((Test-Path -LiteralPath $frpcExe) -and (Test-Path -LiteralPath $frpcCfg)) {
-        $runningFrpc = Get-Process -Name "frpc" -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $frpcExe }
+        $runningFrpc = Get-Process -Name "frpc" -ErrorAction SilentlyContinue
         if (-not $runningFrpc) {
             $frpcProc = Start-Process -FilePath $frpcExe `
                 -ArgumentList @("-c", $frpcCfg) `
@@ -134,7 +174,7 @@ if ((Test-Path -LiteralPath $legacyDeployJson) -and (Test-Path -LiteralPath $leg
                 -RedirectStandardOutput (Join-Path $logsDir "frpc.out.log") `
                 -RedirectStandardError (Join-Path $logsDir "frpc.err.log") `
                 -PassThru
-            Write-Host "  已自动拉起 frpc 内网穿透隧道 (PID=$($frpcProc.Id))" -ForegroundColor Green
+            Write-Host "  已自动拉起 frpc 内网穿透隧道 -> 179.253.229.137 (PID=$($frpcProc.Id))" -ForegroundColor Green
         } else {
             Write-Host "  [OK] frpc 内网穿透隧道运行中 (PID=$($runningFrpc[0].Id))" -ForegroundColor Green
         }
