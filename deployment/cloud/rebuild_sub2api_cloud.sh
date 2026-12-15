@@ -34,18 +34,22 @@ fi
 echo "=== [2/4] Building Sub2API Vue frontend (base=/${ADMIN_PREFIX}/) ==="
 pushd "$SUB2API_SRC/frontend" >/dev/null
 if [[ ! -f node_modules/.modules.yaml ]]; then
-  CI=true pnpm install --frozen-lockfile || CI=true pnpm install
+  CI=true pnpm install --frozen-lockfile || CI=true pnpm install --no-frozen-lockfile
 fi
 NODE_OPTIONS="--max-old-space-size=3072" ./node_modules/.bin/vite build --base="/${ADMIN_PREFIX}/"
 mkdir -p /var/www/sub2api-mgr-dist ../backend/internal/web/dist
 rm -rf /var/www/sub2api-mgr-dist/*
-cp -r dist/* /var/www/sub2api-mgr-dist/
-cp -r dist/* ../backend/internal/web/dist/
+if [[ -d dist ]]; then
+  cp -r dist/* /var/www/sub2api-mgr-dist/
+  cp -r dist/* ../backend/internal/web/dist/
+else
+  cp -r ../backend/internal/web/dist/* /var/www/sub2api-mgr-dist/
+fi
 popd >/dev/null
 
 echo "=== [3/4] Building Sub2API Go server binary ==="
 pushd "$SUB2API_SRC/backend" >/dev/null
-GOTOOLCHAIN=auto CGO_ENABLED=0 go build -tags embed -trimpath -o "$CLOUD_ROOT/bin/sub2api.new" ./cmd/server
+GOTOOLCHAIN=auto CGO_ENABLED=0 go build -tags embed -trimpath -ldflags="-s -w" -o "$CLOUD_ROOT/bin/sub2api.new" ./cmd/server
 mv -f "$CLOUD_ROOT/bin/sub2api.new" "$CLOUD_ROOT/bin/sub2api"
 chmod +x "$CLOUD_ROOT/bin/sub2api"
 popd >/dev/null
