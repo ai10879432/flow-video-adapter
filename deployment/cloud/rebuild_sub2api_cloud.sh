@@ -49,7 +49,7 @@ popd >/dev/null
 
 echo "=== [3/4] Building Sub2API Go server binary ==="
 pushd "$SUB2API_SRC/backend" >/dev/null
-GOTOOLCHAIN=auto CGO_ENABLED=0 go build -tags embed -trimpath -ldflags="-s -w" -o "$CLOUD_ROOT/bin/sub2api.new" ./cmd/server
+GOGC=25 GOMEMLIMIT=1300MiB GOTOOLCHAIN=auto CGO_ENABLED=0 go build -p 1 -gcflags="all=-c=1" -tags embed -trimpath -ldflags="-s -w" -o "$CLOUD_ROOT/bin/sub2api.new" ./cmd/server
 mv -f "$CLOUD_ROOT/bin/sub2api.new" "$CLOUD_ROOT/bin/sub2api"
 chmod +x "$CLOUD_ROOT/bin/sub2api"
 popd >/dev/null
