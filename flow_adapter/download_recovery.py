@@ -102,14 +102,42 @@ async def _download_original_viewer(page, target: str, media_id: str, out_dir: P
         temporary.unlink(missing_ok=True)
 
 
-async def download_browser_original(context, project_id: str, media_id: str, out_dir: Path) -> Path:
+def _resolve_context_authuser(
+    context: Any, project_id: str, authuser: int | None = None
+) -> int | None:
+    from .gflow_compat import active_flow_authuser
+
+    if authuser is not None:
+        return int(authuser)
+    scoped = active_flow_authuser()
+    if scoped is not None:
+        return int(scoped)
+    for page in getattr(context, "pages", ()) or ():
+        url = str(getattr(page, "url", "") or "")
+        m = re.match(r"^https://flow\.google\.com/u/(\d+)/", url)
+        if m and (not project_id or project_id in url):
+            return int(m.group(1))
+    return None
+
+
+async def download_browser_original(
+    context,
+    project_id: str,
+    media_id: str,
+    out_dir: Path,
+    *,
+    authuser: int | None = None,
+) -> Path:
     """Download an existing original through Flow's own UI, including blob downloads.
 
     This deliberately never reads or follows the player's preview URL: the /asb/
     preview may fail while Flow's original-size export still works.
     """
+    from .config import flow_clip_url
+
+    eff_user = _resolve_context_authuser(context, project_id, authuser)
     page = await context.new_page()
-    target = f"https://flow.google.com/project/{project_id}/edit/{media_id}"
+    target = flow_clip_url(project_id, media_id, eff_user)
     try:
         await page.goto(target, wait_until="domcontentloaded", timeout=45_000)
         _verify_viewer(page, target)
@@ -288,8 +316,18 @@ async def download_adaptive(page, record, out_dir: Path, direct_download) -> Pat
     raise RuntimeError('Completed media download methods failed (' + ', '.join(errors) + ')')
 
 
-async def recover_clip(context, project_id: str, media_id: str, out_dir: Path) -> Path:
+async def recover_clip(
+    context,
+    project_id: str,
+    media_id: str,
+    out_dir: Path,
+    *,
+    authuser: int | None = None,
+) -> Path:
     """Observe fresh result URLs from the original project's own traffic."""
+    from .config import flow_clip_url, flow_project_url
+
+    eff_user = _resolve_context_authuser(context, project_id, authuser)
     ready = asyncio.get_running_loop().create_future()
     page = await context.new_page()
 
@@ -312,14 +350,14 @@ async def recover_clip(context, project_id: str, media_id: str, out_dir: Path) -
 
     page.on("response", inspect)
     try:
-        await page.goto(f"https://flow.google.com/project/{project_id}",
+        await page.goto(flow_project_url(project_id, eff_user),
                         wait_until="domcontentloaded", timeout=45_000)
         try:
             record = await asyncio.wait_for(asyncio.shield(ready), timeout=5)
         except TimeoutError:
             # The library does not fetch a clip's signed URL until its viewer
             # opens. Address the original media directly, never click Generate.
-            target = f"https://flow.google.com/project/{project_id}/edit/{media_id}"
+            target = flow_clip_url(project_id, media_id, eff_user)
             await page.goto(target, wait_until="domcontentloaded", timeout=45_000)
             _verify_viewer(page, target)
             record = None
@@ -405,9 +443,12 @@ async def probe_or_recover_submitted_clip(
     """
     if not project_id or not media_id:
         return None
+    from .config import flow_clip_url
+
+    eff_user = _resolve_context_authuser(context, project_id)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + max(8.0, float(wait_s))
-    target = f"https://flow.google.com/project/{project_id}/edit/{media_id}"
+    target = flow_clip_url(project_id, media_id, eff_user)
     latest_state: dict[str, GenerationRecord | None] = {"record": None}
     page = await context.new_page()
 

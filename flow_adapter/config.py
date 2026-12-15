@@ -17,6 +17,20 @@ FLOW_QUOTA_TOTAL = 1050
 _CONFIG_WRITE_LOCK = threading.Lock()
 
 
+def flow_base_url(authuser: int | None = None) -> str:
+    if authuser is not None and int(authuser) > 0:
+        return f"https://flow.google.com/u/{int(authuser)}"
+    return "https://flow.google.com"
+
+
+def flow_project_url(project_id: str, authuser: int | None = None) -> str:
+    return f"{flow_base_url(authuser)}/project/{project_id}"
+
+
+def flow_clip_url(project_id: str, media_id: str, authuser: int | None = None) -> str:
+    return f"{flow_project_url(project_id, authuser)}/edit/{media_id}"
+
+
 @dataclass(frozen=True)
 class Account:
     profile_id: int
@@ -27,6 +41,13 @@ class Account:
     quota_total: int = FLOW_QUOTA_TOTAL
     schedulable: bool = True
     backend: str = "gflow-cli"
+    authuser: int | None = None
+
+    def home_url(self) -> str:
+        return f"{flow_base_url(self.authuser)}/"
+
+    def project_url(self, project_id: str | None = None) -> str:
+        return flow_project_url(str(project_id or self.project_id or ""), self.authuser)
 
 
 @dataclass(frozen=True)
@@ -217,6 +238,7 @@ def load_config() -> Config:
             quota_total=FLOW_QUOTA_TOTAL,
             schedulable=bool(item.get("schedulable", True)),
             backend=str(item.get("backend", raw.get("backend", "gflow-cli"))),
+            authuser=(int(item["authuser"]) if item.get("authuser") is not None else None),
         )
         for item in raw["accounts"]
     )

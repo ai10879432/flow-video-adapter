@@ -27,7 +27,7 @@ from gflow_cli.api.transports.ui_automation import UiAutomationTransport
 from gflow_cli.api.video import Aspect, GenerateVideoRequest, Mode, VideoModel
 from gflow_cli.errors import UiSelectorDriftError
 
-from .config import Account, Config, persist_account_project_id
+from .config import Account, Config, flow_project_url, persist_account_project_id
 from .cooldown import ProfileCooldown
 from .recovery import RecoveryState
 from .download_recovery import (
@@ -58,6 +58,7 @@ from .gflow_compat import (
     JobRunScope,
     _CAPTURE_RPC_FETCH_JS,
     UploadDiagnosticError,
+    flow_authuser_scope,
     install as install_gflow_compat,
     job_run_scope,
 )
@@ -878,8 +879,13 @@ class FlowWorker:
         endpoint = await asyncio.to_thread(self.ix.open, account.profile_id)
         async with self._playwright(account) as pw:
             browser = await pw.chromium.connect_over_cdp("http://" + endpoint.debugging_address)
-            return await recover_clip(browser.contexts[0], job.flow_project_id,
-                                      job.flow_media_id, self.store.videos_dir)
+            return await recover_clip(
+                browser.contexts[0],
+                job.flow_project_id,
+                job.flow_media_id,
+                self.store.videos_dir,
+                authuser=account.authuser,
+            )
 
     def _sync_remote_cooldown(self, account: Account) -> None:
         """Mirror cooldowns while retaining ownership of automatic disables."""
@@ -1036,7 +1042,9 @@ class FlowWorker:
             browser = await pw.chromium.connect_over_cdp(f"http://{endpoint.debugging_address}")
             if not browser.contexts:
                 raise RuntimeError("IXBrowser has no browser context")
-            remaining = await fetch_migrated_credits(browser.contexts[0], account.project_id)
+            remaining = await fetch_migrated_credits(
+                browser.contexts[0], account.project_id, authuser=account.authuser
+            )
             snapshot = self.quota.update(account.profile_id, account.quota_total, remaining, "flow_balance")
             if not snapshot.available:
                 await asyncio.to_thread(self._halt_for_quota, account, snapshot, "balance_below_minimum")
@@ -1078,9 +1086,9 @@ class FlowWorker:
                 page = await context.new_page()
                 owns_page = True
                 target_url = (
-                    f"https://flow.google.com/project/{account.project_id}"
+                    account.project_url()
                     if account.project_id
-                    else "https://flow.google.com/"
+                    else account.home_url()
                 )
                 await page.goto(target_url, wait_until="domcontentloaded", timeout=45_000)
             for _ in range(10):
@@ -1323,7 +1331,10 @@ class FlowWorker:
         project_id = extract_project_id(project_url)
         if not project_id:
             raise RuntimeError("Flow editor requires a project URL")
-        await MigratedComposer().ensure_editor(page, project_id, timeout_s=timeout_s)
+        m_user = re.search(r"/u/(\d+)/", project_url)
+        u_idx = int(m_user.group(1)) if m_user else None
+        with flow_authuser_scope(u_idx):
+            await MigratedComposer().ensure_editor(page, project_id, timeout_s=timeout_s)
 
     async def _recover_missing_project(self, page: Any, account: Account | None) -> str | None:
         """Select an existing project on flow.google.com or create one when a project_id returns 404."""
@@ -1332,7 +1343,8 @@ class FlowWorker:
         from . import page_guard
         from .gflow_compat import main_world_evaluate
 
-        await page.goto("https://flow.google.com/", wait_until="domcontentloaded", timeout=45_000)
+        home_url = account.home_url() if account is not None else "https://flow.google.com/"
+        await page.goto(home_url, wait_until="domcontentloaded", timeout=45_000)
         await page.wait_for_timeout(3000)
         await page_guard.dismiss_popups(page, at="recover_missing_project")
         new_id: str | None = extract_project_id(str(page.url))
@@ -1393,7 +1405,9 @@ class FlowWorker:
             try:
                 recovered_id = await self._recover_missing_project(page, account)
                 if recovered_id:
-                    project_url = f"https://flow.google.com/project/{recovered_id}"
+                    project_url = flow_project_url(
+                        recovered_id, account.authuser if account is not None else None
+                    )
             except Exception:
                 pass
         started_on_project = last_url.split("?")[0].rstrip("/") == project_url.rstrip("/")
@@ -1417,7 +1431,9 @@ class FlowWorker:
                 if "/404" in last_url or "reason=project" in last_url:
                     recovered_id = await self._recover_missing_project(page, account)
                     if recovered_id:
-                        project_url = f"https://flow.google.com/project/{recovered_id}"
+                        project_url = flow_project_url(
+                            recovered_id, account.authuser if account is not None else None
+                        )
                         continue
                 if "/about" not in last_url:
                     await page.wait_for_timeout(1000)
@@ -1736,14 +1752,14 @@ class FlowWorker:
                 if page is None:
                     page = await context.new_page()
                 if account.project_id:
-                    landing_url = f"https://flow.google.com/project/{account.project_id}"
+                    landing_url = account.project_url()
                     # IXBrowser pages are persistent. A failed upload can leave
                     # a modal/backdrop open and poison the next job. Start from
                     # the configured authenticated project, then create a new
                     # project for this request before any upload or submission.
                     page = await self._open_project_editor(context, page, landing_url, account=account)
                     account = next((a for a in self.config.accounts if a.profile_id == account.profile_id), account)
-                    landing_url = f"https://flow.google.com/project/{account.project_id}"
+                    landing_url = account.project_url()
                     page = await self._keep_single_flow_page(
                         context, page, landing_url, editor_verified=True
                     )
@@ -1757,7 +1773,7 @@ class FlowWorker:
                         project_url = landing_url
                     else:
                         request_project_id = await self._create_request_project(page, job)
-                        project_url = f"https://flow.google.com/project/{request_project_id}"
+                        project_url = account.project_url(request_project_id)
                         page = await self._keep_single_flow_page(context, page, project_url)
                 cookie_banner = page.locator("#glue-cookie-notification-bar-1")
                 try:
@@ -1792,6 +1808,7 @@ class FlowWorker:
                     job_id=job.id,
                     profile_id=account.profile_id,
                     project_id=request_project_id or account.project_id or "",
+                    authuser=account.authuser,
                     asset_cache=self.asset_cache if self.config.reuse_project else None,
                     request=request,
                     prompt=normalized_req["prompt"],
@@ -1884,7 +1901,7 @@ class FlowWorker:
                         if not can_reload_retry:
                             raise
                         reload_url = (
-                            f"https://flow.google.com/project/{request_project_id}"
+                            account.project_url(request_project_id)
                             if request_project_id
                             else (project_url or str(getattr(page, "url", "") or ""))
                         )
@@ -2346,10 +2363,10 @@ class FlowWorker:
             if page is None:
                 page = await context.new_page()
 
-            landing_url = f"https://flow.google.com/project/{account.project_id}"
+            landing_url = account.project_url()
             page = await self._open_project_editor(context, page, landing_url, account=account)
             account = next((a for a in self.config.accounts if a.profile_id == account.profile_id), account)
-            landing_url = f"https://flow.google.com/project/{account.project_id}"
+            landing_url = account.project_url()
             page = await self._keep_single_flow_page(context, page, landing_url, editor_verified=True)
             await page.add_init_script(_CAPTURE_RPC_FETCH_JS)
             from .gflow_compat import main_world_evaluate

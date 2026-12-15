@@ -85,6 +85,8 @@ _SAFE_RPC_REASON_RE = re.compile(r"^[A-Z0-9_]{1,80}$")
 _INSTALLED = False
 _UPLOAD_ATTEMPT: ContextVar = ContextVar("flow_upload_attempt", default=None)
 _JOB_RUN_CONTEXT: ContextVar["JobRunScope | None"] = ContextVar("flow_job_run_context", default=None)
+_ACTIVE_AUTHUSER: ContextVar[int | None] = ContextVar("flow_active_authuser", default=None)
+_FLOW_URL_USER_RE = re.compile(r"^https://flow\.google\.com/u/(\d+)/")
 
 
 @dataclass
@@ -92,6 +94,7 @@ class JobRunScope:
     job_id: str
     profile_id: int
     project_id: str
+    authuser: int | None = None
     asset_cache: asset_cache.AssetCache | None = None
     request: Any = None
     prompt: str = ""
@@ -111,12 +114,46 @@ class JobRunScope:
     cloud_ingest_meta: dict[str, Any] = field(default_factory=dict)
 
 
+def active_flow_authuser() -> int | None:
+    scope = _JOB_RUN_CONTEXT.get()
+    if scope is not None and scope.authuser is not None:
+        return int(scope.authuser)
+    return _ACTIVE_AUTHUSER.get()
+
+
+@contextlib.contextmanager
+def flow_authuser_scope(authuser: int | None):
+    norm = int(authuser) if authuser is not None else None
+    token = _ACTIVE_AUTHUSER.set(norm)
+    try:
+        yield norm
+    finally:
+        _ACTIVE_AUTHUSER.reset(token)
+
+
+class _FlowUrlTemplate(str):
+    """Concurrency-safe str template injecting ``/u/<N>`` for multi-account tabs."""
+
+    def format(self, *args: Any, **kwargs: Any) -> str:
+        rendered = super().format(*args, **kwargs)
+        u_idx = active_flow_authuser()
+        if u_idx is not None and int(u_idx) > 0 and rendered.startswith("https://flow.google.com/project/"):
+            return rendered.replace(
+                "https://flow.google.com/project/",
+                f"https://flow.google.com/u/{int(u_idx)}/project/",
+                1,
+            )
+        return rendered
+
+
 @contextlib.contextmanager
 def job_run_scope(scope: JobRunScope):
     token = _JOB_RUN_CONTEXT.set(scope)
+    auth_token = _ACTIVE_AUTHUSER.set(int(scope.authuser) if scope.authuser is not None else None)
     try:
         yield scope
     finally:
+        _ACTIVE_AUTHUSER.reset(auth_token)
         _JOB_RUN_CONTEXT.reset(token)
 
 
@@ -1211,52 +1248,58 @@ def _install_page_guard() -> None:
     original_ensure_editor = MigratedComposer.ensure_editor
 
     async def ensure_editor(self: Any, page: Any, project_id: str, *, timeout_s: float = 30.0) -> Any:
-        target = migrated_composer.MIGRATED_PROJECT_URL.format(project_id=project_id)
         current_url = str(getattr(page, "url", "") or "")
-        if "/404" in current_url or "reason=project" in current_url:
-            raise RuntimeError(f"Flow project not found (404): {current_url}")
-        navigated = False
-        if not current_url.startswith(target):
-            logging.info("migrated.navigate url=%s", target)
-            await page.goto(target, wait_until="domcontentloaded", timeout=45_000)
-            navigated = True
-        else:
-            try:
-                age_info = await main_world_evaluate(page, _CHECK_EDITOR_AGE_JS)
-            except Exception:
-                age_info = None
-            if isinstance(age_info, dict):
-                idle_ms = int(age_info.get("idleMs") or 0)
-                age_ms = int(age_info.get("ageMs") or 0)
-                if idle_ms >= _STALE_EDITOR_IDLE_MS or age_ms >= _STALE_EDITOR_MAX_AGE_MS:
-                    logging.info(
-                        "migrated.reload_stale_editor url=%s idle_s=%d age_s=%d",
-                        target,
-                        idle_ms // 1000,
-                        age_ms // 1000,
-                    )
-                    await page.goto(target, wait_until="domcontentloaded", timeout=45_000)
-                    navigated = True
-        if navigated:
-            with contextlib.suppress(Exception):
-                await main_world_evaluate(
-                    page, "() => { window.__flowAdapterLastActiveAt = Date.now(); }"
-                )
-        current_url = str(getattr(page, "url", "") or "")
-        if "/404" in current_url or "reason=project" in current_url:
-            raise RuntimeError(f"Flow project not found (404): {current_url}")
-        try:
-            if navigated:
-                await page_guard.prepare_editor(page, at="ensure_editor")
+        inferred_authuser = active_flow_authuser()
+        if inferred_authuser is None:
+            m_user = _FLOW_URL_USER_RE.match(current_url)
+            if m_user and f"/project/{project_id}" in current_url:
+                inferred_authuser = int(m_user.group(1))
+        with flow_authuser_scope(inferred_authuser):
+            target = migrated_composer.MIGRATED_PROJECT_URL.format(project_id=project_id)
+            if "/404" in current_url or "reason=project" in current_url:
+                raise RuntimeError(f"Flow project not found (404): {current_url}")
+            navigated = False
+            if not current_url.startswith(target):
+                logging.info("migrated.navigate url=%s", target)
+                await page.goto(target, wait_until="domcontentloaded", timeout=45_000)
+                navigated = True
             else:
-                await page_guard.dismiss_popups(page, at="ensure_editor")
-                await page_guard.prefer_classic_composer(page)
-        except Exception as exc:  # the readiness gate below reports what is left
-            logging.warning("flow.page_guard_failed at=ensure_editor error=%s", str(exc)[:200])
-        current_url = str(getattr(page, "url", "") or "")
-        if "/404" in current_url or "reason=project" in current_url:
-            raise RuntimeError(f"Flow project not found (404): {current_url}")
-        return await original_ensure_editor(self, page, project_id, timeout_s=timeout_s)
+                try:
+                    age_info = await main_world_evaluate(page, _CHECK_EDITOR_AGE_JS)
+                except Exception:
+                    age_info = None
+                if isinstance(age_info, dict):
+                    idle_ms = int(age_info.get("idleMs") or 0)
+                    age_ms = int(age_info.get("ageMs") or 0)
+                    if idle_ms >= _STALE_EDITOR_IDLE_MS or age_ms >= _STALE_EDITOR_MAX_AGE_MS:
+                        logging.info(
+                            "migrated.reload_stale_editor url=%s idle_s=%d age_s=%d",
+                            target,
+                            idle_ms // 1000,
+                            age_ms // 1000,
+                        )
+                        await page.goto(target, wait_until="domcontentloaded", timeout=45_000)
+                        navigated = True
+            if navigated:
+                with contextlib.suppress(Exception):
+                    await main_world_evaluate(
+                        page, "() => { window.__flowAdapterLastActiveAt = Date.now(); }"
+                    )
+            current_url = str(getattr(page, "url", "") or "")
+            if "/404" in current_url or "reason=project" in current_url:
+                raise RuntimeError(f"Flow project not found (404): {current_url}")
+            try:
+                if navigated:
+                    await page_guard.prepare_editor(page, at="ensure_editor")
+                else:
+                    await page_guard.dismiss_popups(page, at="ensure_editor")
+                    await page_guard.prefer_classic_composer(page)
+            except Exception as exc:  # the readiness gate below reports what is left
+                logging.warning("flow.page_guard_failed at=ensure_editor error=%s", str(exc)[:200])
+            current_url = str(getattr(page, "url", "") or "")
+            if "/404" in current_url or "reason=project" in current_url:
+                raise RuntimeError(f"Flow project not found (404): {current_url}")
+            return await original_ensure_editor(self, page, project_id, timeout_s=timeout_s)
 
     original_agent_submit = agent_composer.AgentOnlyComposer._submit
 
@@ -2067,6 +2110,17 @@ def install() -> None:
                         scope.download_s += time.monotonic() - dl_t0
 
             _agent_comp.download_video = agent_download_video
+    except Exception:
+        pass
+    try:
+        from gflow_cli.api.transports import migrated_recover as _mig_rec
+
+        if not isinstance(migrated_composer.MIGRATED_PROJECT_URL, _FlowUrlTemplate):
+            migrated_composer.MIGRATED_PROJECT_URL = _FlowUrlTemplate(
+                str(migrated_composer.MIGRATED_PROJECT_URL)
+            )
+        if not isinstance(_mig_rec.MIGRATED_CLIP_URL, _FlowUrlTemplate):
+            _mig_rec.MIGRATED_CLIP_URL = _FlowUrlTemplate(str(_mig_rec.MIGRATED_CLIP_URL))
     except Exception:
         pass
     _INSTALLED = True

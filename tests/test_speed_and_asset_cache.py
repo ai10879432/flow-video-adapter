@@ -589,3 +589,38 @@ def test_ensure_editor_reloads_long_idle_project_tab(monkeypatch):
     fake_age["idleMs"] = 24 * 3600 * 1000
     asyncio.run(comp.ensure_editor(page, "proj-123", timeout_s=5.0))
     assert navigations == ["https://flow.google.com/project/proj-123"]
+
+
+def test_multi_account_authuser_url_routing_isolates_u1_from_default():
+    import flow_adapter.gflow_compat as gc
+    from flow_adapter.config import Account, flow_clip_url, flow_project_url
+    from gflow_cli.api.transports import migrated_composer, migrated_recover
+
+    gc.install()
+    acc_default = Account(1, "tok1", "Default", project_id="proj-a", authuser=None)
+    acc_u1 = Account(23, "tok23", "[WIN2] Flow #23", project_id="441651b5-ea7b-41a2-81dc-c114efbd936d", authuser=1)
+
+    assert acc_default.project_url() == "https://flow.google.com/project/proj-a"
+    assert acc_u1.project_url() == "https://flow.google.com/u/1/project/441651b5-ea7b-41a2-81dc-c114efbd936d"
+    assert acc_u1.home_url() == "https://flow.google.com/u/1/"
+    assert flow_project_url("p1", 1) == "https://flow.google.com/u/1/project/p1"
+    assert flow_clip_url("p1", "m1", 1) == "https://flow.google.com/u/1/project/p1/edit/m1"
+
+    # Outside scope: standard default /project/... URL
+    assert migrated_composer.MIGRATED_PROJECT_URL.format(project_id="p1") == "https://flow.google.com/project/p1"
+    assert migrated_recover.MIGRATED_CLIP_URL.format(project_id="p1", media_id="m1") == (
+        "https://flow.google.com/project/p1/edit/m1"
+    )
+
+    # Inside JobRunScope(authuser=1): task-scoped /u/1/project/... injection
+    scope = gc.JobRunScope(job_id="j1", profile_id=23, project_id="p1", authuser=1)
+    with gc.job_run_scope(scope):
+        assert migrated_composer.MIGRATED_PROJECT_URL.format(project_id="p1") == (
+            "https://flow.google.com/u/1/project/p1"
+        )
+        assert migrated_recover.MIGRATED_CLIP_URL.format(project_id="p1", media_id="m1") == (
+            "https://flow.google.com/u/1/project/p1/edit/m1"
+        )
+
+    # Restored cleanly after exiting scope
+    assert migrated_composer.MIGRATED_PROJECT_URL.format(project_id="p1") == "https://flow.google.com/project/p1"

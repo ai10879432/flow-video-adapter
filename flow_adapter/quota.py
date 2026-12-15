@@ -78,8 +78,13 @@ async def read_migrated_credit_ui(page: Page) -> int | None:
                 pass
 
 
-def _reusable_project_page(context: BrowserContext) -> Page | None:
+def _reusable_project_page(
+    context: BrowserContext, *, authuser: int | None = None
+) -> Page | None:
     """Find an already-open, healthy Flow project tab to avoid new-tab/reload churn."""
+    from .config import flow_base_url
+
+    expected_prefix = f"{flow_base_url(authuser)}/project/"
     for candidate in getattr(context, "pages", ()) or ():
         try:
             if callable(getattr(candidate, "is_closed", None)) and candidate.is_closed():
@@ -88,7 +93,7 @@ def _reusable_project_page(context: BrowserContext) -> Page | None:
         except Exception:
             continue
         if (
-            url.startswith("https://flow.google.com/project/")
+            url.startswith(expected_prefix)
             and "/404" not in url
             and "reason=project" not in url
             and "/about" not in url
@@ -102,13 +107,17 @@ async def fetch_migrated_credits(
     context: BrowserContext,
     project_id: str,
     timeout_seconds: float = 30.0,
+    *,
+    authuser: int | None = None,
 ) -> int:
     """Read the migrated Flow credit balance without submitting a generation.
 
     Prefer reading the account panel on an already-open Flow project tab so
     hourly background polling does not spawn new tabs or reload Angular.
     """
-    existing_page = _reusable_project_page(context)
+    from .config import flow_project_url
+
+    existing_page = _reusable_project_page(context, authuser=authuser)
     if existing_page is not None:
         credits = await read_migrated_credit_ui(existing_page)
         if credits is not None:
@@ -135,7 +144,7 @@ async def fetch_migrated_credits(
     page.on("response", inspect)
     try:
         await page.goto(
-            f"https://flow.google.com/project/{project_id}",
+            flow_project_url(project_id, authuser),
             wait_until="domcontentloaded",
             timeout=int(timeout_seconds * 1000),
         )
