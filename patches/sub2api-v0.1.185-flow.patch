@@ -1,0 +1,455 @@
+--- a/backend/internal/handler/grok_media.go
++++ b/backend/internal/handler/grok_media.go
+@@ -99,6 +99,10 @@
+ 
+ 	contentType := c.GetHeader("Content-Type")
+ 	requestInfo := service.ParseGrokMediaRequest(contentType, body)
++	mediaPlatform := service.PlatformGrok
++	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformGemini {
++		mediaPlatform = service.PlatformGemini
++	}
+ 	requestModel := requestInfo.Model
+ 	routingModel := service.NormalizeGrokMediaModelForEndpoint(endpoint, requestModel, requestInfo.HasInputImage())
+ 	if endpoint.IsGenerationRequest() && strings.TrimSpace(requestModel) == "" {
+@@ -176,6 +180,56 @@
+ 			h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video request not found")
+ 			return
+ 		}
++		if err := h.gatewayService.BindGrokMediaVideoRequestSchedulerAccount(
++			c.Request.Context(), apiKey.GroupID, requestID, subject.UserID, apiKey.ID, boundLookupAccountID,
++		); err != nil {
++			reqLog.Warn("grok_media.video_lookup_scheduler_binding_failed",
++				zap.Int64("account_id", boundLookupAccountID),
++				zap.Error(err),
++			)
++			h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "Video request routing is temporarily unavailable")
++			return
++		}
++		// The owner binding already proves this API key may read this task.
++		// Scheduling eligibility applies to NEW generations only: a Flow WAF
++		// refusal can disable an account before the client polls its terminal
++		// status. Selecting another account yields a false 404 and hides the
++		// actual error, so load the bound owner directly for read-only lookups.
++		account, lookupErr := h.gatewayService.GetBoundGrokMediaVideoLookupAccount(
++			c.Request.Context(), boundLookupAccountID,
++		)
++		if lookupErr != nil || account == nil {
++			reqLog.Warn("grok_media.video_lookup_owner_load_failed",
++				zap.Int64("bound_account_id", boundLookupAccountID), zap.Error(lookupErr),
++			)
++			h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video request not found")
++			return
++		}
++		if account.Platform != mediaPlatform {
++			h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video request not found")
++			return
++		}
++		setOpsSelectedAccount(c, account.ID, account.Platform)
++		lookupCtx := service.WithOpenAIProfitControlSuppressed(c.Request.Context())
++		result, forwardErr := h.gatewayService.ForwardGrokMedia(
++			lookupCtx, c, account, endpoint, requestID, nil, contentType,
++		)
++		if forwardErr != nil {
++			var failoverErr *service.UpstreamFailoverError
++			if errors.As(forwardErr, &failoverErr) {
++				h.handleFailoverExhausted(c, failoverErr, service.IsResponseCommitted(c))
++			} else if !service.IsResponseCommitted(c) {
++				h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
++			}
++			reqLog.Warn("grok_media.video_lookup_forward_failed",
++				zap.Int64("bound_account_id", boundLookupAccountID), zap.Error(forwardErr),
++			)
++			return
++		}
++		if billResult := prepareGrokVideoCompletionBilling(lookupCtx, h, reqLog, apiKey, subject, requestID, result); billResult != nil {
++			recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, nil, requestID)
++		}
++		return
+ 	}
+ 	// Grok 媒体（图片/视频生成与视频查询）按媒体倍率计费，不在 token 利润门
+ 	// 范围内：显式豁免，防止 service 层防御性装门按文本 D 误过滤媒体请求，
+@@ -198,6 +252,9 @@
+ 	}
+ 	routingStart := time.Now()
+ 	requiredCapability := grokMediaRequiredCapability(endpoint)
++	if mediaPlatform == service.PlatformGemini {
++		requiredCapability = ""
++	}
+ 
+ 	for {
+ 		if failoverClientGone(c) {
+@@ -215,11 +272,22 @@
+ 			false,
+ 			false,
+ 			false,
+-			service.PlatformGrok,
++			mediaPlatform,
+ 		)
+ 		if err != nil {
+ 			if failoverClientGone(c) {
+ 				reqLog.Info("grok_media.account_select_aborted_client_disconnected", zap.Error(err))
++				return
++			}
++			if endpoint.IsVideoLookupRequest() && boundLookupAccountID > 0 {
++				// A lookup must never be routed to a different account. Once the
++				// bound account is not selectable, fail closed without attempting
++				// another account or waiting for its concurrency slot.
++				reqLog.Warn("grok_media.video_lookup_bound_account_unavailable",
++					zap.Int64("bound_account_id", boundLookupAccountID),
++					zap.Error(err),
++				)
++				h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video request not found")
+ 				return
+ 			}
+ 			reqLog.Warn("grok_media.account_select_failed",
+@@ -248,6 +316,13 @@
+ 			return
+ 		}
+ 		if selection == nil || selection.Account == nil {
++			if endpoint.IsVideoLookupRequest() && boundLookupAccountID > 0 {
++				reqLog.Warn("grok_media.video_lookup_bound_account_unavailable",
++					zap.Int64("bound_account_id", boundLookupAccountID),
++				)
++				h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video request not found")
++				return
++			}
+ 			if endpoint.IsGenerationRequest() {
+ 				markOpsRoutingCapacityLimited(c)
+ 				h.errorResponse(c, http.StatusServiceUnavailable, "grok_media_no_eligible_account", "No eligible Grok media accounts")
+@@ -265,8 +340,17 @@
+ 				zap.Int64("bound_account_id", boundLookupAccountID),
+ 				zap.Int64("selected_account_id", selection.Account.ID),
+ 			)
+-			h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video request not found")
+-			return
++			// The scheduler is load-aware and may return another eligible account
++			// even though this lookup is strictly bound to the account that created
++			// the video. Exclude that candidate and retry selection so a transient
++			// sticky-session miss does not become a false 404. No upstream request
++			// is made until the bound account is selected. The scheduler may have
++			// eagerly acquired a slot for this candidate, so release it before retry.
++			if selection.Acquired && selection.ReleaseFunc != nil {
++				selection.ReleaseFunc()
++			}
++			failedAccountIDs[selection.Account.ID] = struct{}{}
++			continue
+ 		}
+ 
+ 		reqLog.Debug("grok_media.account_schedule_decision",
+@@ -280,7 +364,10 @@
+ 
+ 		account := selection.Account
+ 		if endpoint.IsGenerationRequest() {
+-			eligible, eligibilityReason, eligibilityErr := h.ensureGrokMediaAccountEligibility(requestCtx, account)
++			eligible, eligibilityReason, eligibilityErr := true, "non_grok_flow", error(nil)
++			if mediaPlatform == service.PlatformGrok {
++				eligible, eligibilityReason, eligibilityErr = h.ensureGrokMediaAccountEligibility(requestCtx, account)
++			}
+ 			if !eligible {
+ 				mediaEligibilityRejected = true
+ 				failedAccountIDs[account.ID] = struct{}{}
+--- a/backend/internal/repository/scheduler_cache.go
++++ b/backend/internal/repository/scheduler_cache.go
+@@ -954,7 +954,10 @@
+ 	if len(credentials) == 0 {
+ 		return nil
+ 	}
+-	keys := []string{"model_mapping", "compact_model_mapping", "api_key", "project_id", "oauth_type", "plan_type"}
++	// base_url is non-secret routing metadata. Keep it in the scheduler
++	// snapshot so custom OpenAI-compatible Gemini API-key accounts remain
++	// distinguishable from native Gemini accounts after Redis round-trips.
++	keys := []string{"model_mapping", "compact_model_mapping", "api_key", "base_url", "project_id", "oauth_type", "plan_type"}
+ 	filtered := make(map[string]any)
+ 	for _, key := range keys {
+ 		if value, ok := credentials[key]; ok && value != nil {
+--- a/backend/internal/server/routes/gateway.go
++++ b/backend/internal/server/routes/gateway.go
+@@ -98,7 +98,7 @@
+ 		// Video status/content lookups below already allow Composite groups; keep
+ 		// task creation aligned so composite keys that route to Grok accounts can
+ 		// submit video generation jobs.
+-		if platform := getGroupPlatform(c); platform == service.PlatformGrok || platform == service.PlatformComposite {
++		if platform := getGroupPlatform(c); platform == service.PlatformGrok || platform == service.PlatformGemini || platform == service.PlatformComposite {
+ 			h.OpenAIGateway.GrokVideoGeneration(c)
+ 			return
+ 		}
+@@ -114,7 +114,7 @@
+ 		// Video status requests do not carry a model, so composite groups cannot
+ 		// be resolved by compositeTargetPlatformMiddleware. Route them through
+ 		// the Grok handler and let scheduler/account selection enforce capacity.
+-		if getGroupPlatform(c) == service.PlatformGrok || getGroupPlatform(c) == service.PlatformComposite {
++		if getGroupPlatform(c) == service.PlatformGrok || getGroupPlatform(c) == service.PlatformGemini || getGroupPlatform(c) == service.PlatformComposite {
+ 			h.OpenAIGateway.GrokVideoStatus(c)
+ 			return
+ 		}
+@@ -130,7 +130,7 @@
+ 		// Video content requests do not carry a model, so composite groups cannot
+ 		// be resolved by compositeTargetPlatformMiddleware. Route them through
+ 		// the Grok handler just like video status lookups.
+-		if getGroupPlatform(c) == service.PlatformGrok || getGroupPlatform(c) == service.PlatformComposite {
++		if getGroupPlatform(c) == service.PlatformGrok || getGroupPlatform(c) == service.PlatformGemini || getGroupPlatform(c) == service.PlatformComposite {
+ 			h.OpenAIGateway.GrokVideoContent(c)
+ 			return
+ 		}
+--- a/backend/internal/service/account.go
++++ b/backend/internal/service/account.go
+@@ -294,8 +294,17 @@
+ // openai/grok 原生走 OpenAI 网关；kimi/zhipu/deepseek 同为 OpenAI Chat Completions
+ // 兼容上游，也经 OpenAI 网关转发。
+ func (a *Account) IsOpenAICompatible() bool {
+-	return a != nil && (a.Platform == PlatformOpenAI || a.Platform == PlatformGrok ||
+-		a.Platform == PlatformKimi || a.Platform == PlatformZhipu || a.Platform == PlatformDeepseek)
++	if a == nil {
++		return false
++	}
++	if a.Platform == PlatformGemini {
++		// Gemini API-key accounts may expose an OpenAI-compatible custom relay
++		// (for example the local Flow video adapter). OAuth Gemini accounts keep
++		// the native Gemini routing path.
++		return a.Type == AccountTypeAPIKey && strings.TrimSpace(a.GetCredential("base_url")) != ""
++	}
++	return a.Platform == PlatformOpenAI || a.Platform == PlatformGrok ||
++		a.Platform == PlatformKimi || a.Platform == PlatformZhipu || a.Platform == PlatformDeepseek
+ }
+ 
+ func (a *Account) GeminiOAuthType() string {
+--- a/backend/internal/service/grok_credential_failure.go
++++ b/backend/internal/service/grok_credential_failure.go
+@@ -102,6 +102,16 @@
+ 	}
+ 	if account == nil {
+ 		return "", "", errors.New("account is nil")
++	}
++	// Flow uses Gemini-platform API-key accounts as an OpenAI-compatible
++	// relay. The generic OpenAI credential helper intentionally excludes
++	// Gemini, so read the relay key directly for this media path.
++	if account.Platform == PlatformGemini && account.Type == AccountTypeAPIKey {
++		apiKey := strings.TrimSpace(account.GetCredential("api_key"))
++		if apiKey == "" {
++			return "", "", errors.New("api_key not found in credentials")
++		}
++		return apiKey, "apikey", nil
+ 	}
+ 	if !account.IsGrokOAuth() {
+ 		return s.GetAccessToken(ctx, account)
+--- a/backend/internal/service/grok_media.go
++++ b/backend/internal/service/grok_media.go
+@@ -4,6 +4,7 @@
+ 	"bytes"
+ 	"context"
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"io"
+ 	"mime"
+@@ -291,6 +292,24 @@
+ 	return "grok-video:" + DeriveSessionHashFromSeed(ownerSeed)
+ }
+ 
++// GetBoundGrokMediaVideoLookupAccount loads the owner of an existing video task.
++// A disabled scheduling switch must stop new generations, not status/content
++// lookups for tasks that were already bound to this account and API key.
++func (s *OpenAIGatewayService) GetBoundGrokMediaVideoLookupAccount(ctx context.Context, accountID int64) (*Account, error) {
++	if s == nil || s.accountRepo == nil || accountID <= 0 {
++		return nil, fmt.Errorf("bound grok video account is unavailable")
++	}
++	return s.accountRepo.GetByID(ctx, accountID)
++}
++
++func grokMediaVideoRequestBindingSessionHash(sessionHash string) string {
++	sessionHash = strings.TrimSpace(sessionHash)
++	if sessionHash == "" {
++		return ""
++	}
++	return "video-task:" + sessionHash
++}
++
+ func (s *OpenAIGatewayService) BindGrokMediaVideoRequestAccount(
+ 	ctx context.Context,
+ 	groupID *int64,
+@@ -301,7 +320,7 @@
+ 		return fmt.Errorf("grok video request binding cache is unavailable")
+ 	}
+ 	sessionHash := GrokMediaVideoRequestSessionHash(requestID, userID, apiKeyID)
+-	cacheKey := s.openAISessionCacheKey(sessionHash)
++	cacheKey := s.openAISessionCacheKey(grokMediaVideoRequestBindingSessionHash(sessionHash))
+ 	if cacheKey == "" || accountID <= 0 {
+ 		return fmt.Errorf("grok video request binding is invalid")
+ 	}
+@@ -325,11 +344,50 @@
+ 	if s == nil || s.cache == nil {
+ 		return 0, fmt.Errorf("grok video request binding cache is unavailable")
+ 	}
+-	cacheKey := s.openAISessionCacheKey(GrokMediaVideoRequestSessionHash(requestID, userID, apiKeyID))
++	sessionHash := GrokMediaVideoRequestSessionHash(requestID, userID, apiKeyID)
++	cacheKey := s.openAISessionCacheKey(grokMediaVideoRequestBindingSessionHash(sessionHash))
+ 	if cacheKey == "" {
+ 		return 0, fmt.Errorf("grok video request binding is invalid")
+ 	}
+-	return s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), cacheKey)
++	group := derefGroupID(groupID)
++	accountID, err := s.cache.GetSessionAccountID(ctx, group, cacheKey)
++	if err == nil && accountID > 0 {
++		return accountID, nil
++	}
++	if err != nil && !errors.Is(err, ErrStickySessionNotFound) {
++		return 0, err
++	}
++
++	// Migrate bindings written before task ownership was separated from scheduler
++	// sticky sessions. The legacy key may be evicted by scheduling, so only use it
++	// as a compatibility fallback and immediately backfill the dedicated key.
++	legacyKey := s.openAISessionCacheKey(sessionHash)
++	accountID, err = s.cache.GetSessionAccountID(ctx, group, legacyKey)
++	if err != nil || accountID <= 0 {
++		return 0, err
++	}
++	_ = s.cache.SetSessionAccountID(ctx, group, cacheKey, accountID, grokVideoPendingBillingTTL(s.cfg))
++	return accountID, nil
++}
++
++// BindGrokMediaVideoRequestSchedulerAccount restores the task's account to the
++// ordinary scheduler key before polling. Scheduler cleanup can then remove this
++// short-lived key without destroying the durable task ownership binding.
++func (s *OpenAIGatewayService) BindGrokMediaVideoRequestSchedulerAccount(
++	ctx context.Context,
++	groupID *int64,
++	requestID string,
++	userID, apiKeyID, accountID int64,
++) error {
++	if s == nil || s.cache == nil {
++		return fmt.Errorf("grok video request binding cache is unavailable")
++	}
++	sessionHash := GrokMediaVideoRequestSessionHash(requestID, userID, apiKeyID)
++	cacheKey := s.openAISessionCacheKey(sessionHash)
++	if cacheKey == "" || accountID <= 0 {
++		return fmt.Errorf("grok video request binding is invalid")
++	}
++	return s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), cacheKey, accountID, s.openAIWSSessionStickyTTL())
+ }
+ 
+ // GrokVideoPendingBilling is the create-time snapshot used when status polling
+@@ -617,7 +675,7 @@
+ 	if account == nil {
+ 		return nil, fmt.Errorf("grok account is required")
+ 	}
+-	if account.Platform != PlatformGrok {
++	if account.Platform != PlatformGrok && account.Platform != PlatformGemini {
+ 		return nil, fmt.Errorf("account platform %s is not supported for grok media", account.Platform)
+ 	}
+ 
+@@ -1268,6 +1326,16 @@
+ 	}
+ 
+ 	if !account.ShouldHandleErrorCode(resp.StatusCode) {
++		// Flow adapter reports an externally-open IXBrowser profile as a 404
++		// application error. Treat that account as failover-eligible so another
++		// schedulable profile can handle the request.
++		if account.Platform == PlatformGemini && strings.Contains(strings.ToLower(string(body)), "open outside the local api") {
++			return nil, &UpstreamFailoverError{
++				StatusCode:      resp.StatusCode,
++				ResponseBody:    body,
++				ResponseHeaders: resp.Header.Clone(),
++			}
++		}
+ 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+ 			Platform:           account.Platform,
+ 			AccountID:          account.ID,
+--- a/backend/internal/service/grok_upstream_url.go
++++ b/backend/internal/service/grok_upstream_url.go
+@@ -112,6 +112,28 @@
+ }
+ 
+ func buildGrokMediaURL(account *Account, cfg *config.Config, endpoint GrokMediaEndpoint, requestID string) (string, error) {
++	if account != nil && account.Platform == PlatformGemini {
++		baseURL := strings.TrimRight(account.GetGeminiBaseURL(""), "/")
++		if baseURL == "" {
++			return "", fmt.Errorf("gemini media base URL is required")
++		}
++		validated, err := urlvalidator.ValidateURLFormat(baseURL, cfg != nil && cfg.Security.URLAllowlist.AllowInsecureHTTP)
++		if err != nil {
++			return "", err
++		}
++		path := "v1/videos/generations"
++		switch endpoint {
++		case GrokMediaEndpointVideoStatus:
++			path = "v1/videos/" + url.PathEscape(requestID)
++		case GrokMediaEndpointVideoContent:
++			path = "v1/videos/" + url.PathEscape(requestID) + "/content"
++		default:
++			if endpoint != GrokMediaEndpointVideosGenerations {
++				return "", fmt.Errorf("gemini media endpoint %s is not supported", endpoint)
++			}
++		}
++		return strings.TrimRight(validated, "/") + "/" + path, nil
++	}
+ 	validator, err := grokBaseURLValidator(account, cfg)
+ 	if err != nil {
+ 		return "", err
+--- a/backend/internal/service/openai_gateway_scheduling.go
++++ b/backend/internal/service/openai_gateway_scheduling.go
+@@ -292,7 +292,7 @@
+ // handler 调度入口仍需导出，保持导出名。）
+ func NormalizeOpenAICompatiblePlatform(platform string) string {
+ 	switch platform {
+-	case PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek:
++	case PlatformGrok, PlatformGemini, PlatformKimi, PlatformZhipu, PlatformDeepseek:
+ 		return platform
+ 	default:
+ 		return PlatformOpenAI
+--- a/backend/internal/service/openai_gateway_grok_test.go
++++ b/backend/internal/service/openai_gateway_grok_test.go
+@@ -1816,10 +1816,18 @@
+ 	hash := GrokMediaVideoRequestSessionHash("video-request-123", userID, apiKeyID)
+ 	require.NotEmpty(t, hash)
+ 	require.NoError(t, svc.BindGrokMediaVideoRequestAccount(ctx, &groupID, "video-request-123", userID, apiKeyID, 63))
++	stickyKey := svc.openAISessionCacheKey(hash)
++	videoBindingKey := svc.openAISessionCacheKey(grokMediaVideoRequestBindingSessionHash(hash))
++	require.NotEqual(t, stickyKey, videoBindingKey)
++	require.Equal(t, int64(63), cache.sessionBindings[videoBindingKey])
++	cache.sessionBindings[stickyKey] = 99
++	require.NoError(t, cache.DeleteSessionAccountID(ctx, groupID, stickyKey))
+ 
+ 	accountID, err := svc.ResolveGrokMediaVideoRequestAccount(ctx, &groupID, "video-request-123", userID, apiKeyID)
+ 	require.NoError(t, err)
+ 	require.Equal(t, int64(63), accountID)
++	require.NoError(t, svc.BindGrokMediaVideoRequestSchedulerAccount(ctx, &groupID, "video-request-123", userID, apiKeyID, accountID))
++	require.Equal(t, accountID, cache.sessionBindings[stickyKey])
+ 
+ 	accountID, err = svc.ResolveGrokMediaVideoRequestAccount(ctx, &groupID, "video-request-123", userID+1, apiKeyID)
+ 	require.Error(t, err)
+@@ -1828,6 +1836,23 @@
+ 	accountID, err = svc.ResolveGrokMediaVideoRequestAccount(ctx, &groupID, "video-request-123", userID, apiKeyID+1)
+ 	require.Error(t, err)
+ 	require.Zero(t, accountID)
++}
++
++func TestGrokMediaVideoRequestBindingMigratesLegacyStickyKey(t *testing.T) {
++	groupID := int64(7)
++	const userID int64 = 41
++	const apiKeyID int64 = 51
++	cache := &stubGatewayCache{sessionBindings: make(map[string]int64)}
++	svc := &OpenAIGatewayService{cache: cache}
++	sessionHash := GrokMediaVideoRequestSessionHash("legacy-video-request", userID, apiKeyID)
++	legacyKey := svc.openAISessionCacheKey(sessionHash)
++	cache.sessionBindings[legacyKey] = 63
++
++	accountID, err := svc.ResolveGrokMediaVideoRequestAccount(context.Background(), &groupID, "legacy-video-request", userID, apiKeyID)
++	require.NoError(t, err)
++	require.Equal(t, int64(63), accountID)
++	videoBindingKey := svc.openAISessionCacheKey(grokMediaVideoRequestBindingSessionHash(sessionHash))
++	require.Equal(t, int64(63), cache.sessionBindings[videoBindingKey])
+ }
+ 
+ func TestForwardGrokMedia429ReconcilesRateLimitBeforeCustomErrorBypass(t *testing.T) {
+--- a/backend/internal/service/openai_gateway_service_test.go
++++ b/backend/internal/service/openai_gateway_service_test.go
+@@ -714,7 +714,7 @@
+ 	if id, ok := c.sessionBindings[sessionHash]; ok {
+ 		return id, nil
+ 	}
+-	return 0, errors.New("not found")
++	return 0, ErrStickySessionNotFound
+ }
+ 
+ func (c *stubGatewayCache) SetSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) error {

@@ -18,6 +18,8 @@
 *.tmp
 *.orig
 *.patch
+!patches/
+!patches/*.patch
 
 # Bundled third-party runtimes / binaries (never track in source repo)
 /runtime/
