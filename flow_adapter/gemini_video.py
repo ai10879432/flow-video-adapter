@@ -17,6 +17,9 @@ import requests
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_REFERENCE_IMAGES = 7
 OMNI_1_2_END_FRAME_MAX_SECONDS = 10
+COMPACT_INLINE_IMAGE_THRESHOLD_BYTES = 350 * 1024
+COMPACT_INLINE_IMAGE_MAX_EDGE = 1920
+COMPACT_INLINE_IMAGE_JPEG_QUALITY = 90
 
 SUPPORTED_VIDEO_MODELS = ("omni-flash", "omni-1.2-flash")
 OFFICIAL_VEO_MODEL_ALIASES = (
@@ -334,56 +337,140 @@ def validate_image_input(value: Any, *, field_name: str, allow_ref_wrapper: bool
     _extract_image_spec(value, field_name=field_name, allow_ref_wrapper=allow_ref_wrapper)
 
 
-def _transcode_non_png_jpeg_to_png(
+def _normalize_flow_upload_image_bytes(
     data: bytes,
     orig_suffix: str,
     *,
     field_name: str,
 ) -> tuple[bytes, str]:
-    """Ensure every image uploaded to Google Flow's file chooser is real PNG or JPEG.
+    """Ensure every image uploaded to Google Flow is a compact, valid PNG or JPEG.
 
-    Flow's web `<input type="file">` silently ignores `.webp`, `.gif`, `.bmp`, and `.tiff`
-    files without firing the `maseQ` upload RPC. Real magic-byte PNG and JPEG buffers pass
-    through untouched (preserving exact bytes and `AssetCache` SHA-256 hashes); all other
-    raster image formats are losslessly normalized to deterministic PNG via Pillow.
+    - Flow's web `<input type="file">` silently ignores `.webp`, `.gif`, `.bmp`, and `.tiff`
+      without firing the `maseQ` upload RPC.
+    - Small (`<= 350 KB`, `<= 1920px`) native PNG and JPEG buffers pass through untouched,
+      preserving exact bytes and `AssetCache` SHA-256 hashes.
+    - Oversized (`> 350 KB` or `> 1920px`) opaque PNG/JPEG/WebP buffers are downscaled to at
+      most `1920px` on the longest edge and encoded to deterministic high-quality JPEG
+      (`quality=90`), cutting 1.2MB+ PNG payloads by ~80-88% so gateway/tunnel dispatch and
+      browser `maseQ` uploads complete in sub-second / few-second time. Genuine transparent
+      images remain PNG.
     """
-    magic = _extension_from_magic(data)
-    if magic == ".png":
-        return data, ".png"
-    if magic == ".jpg":
-        return data, ".jpg"
-
     from PIL import Image, ImageOps, UnidentifiedImageError
+
+    magic = _extension_from_magic(data)
+    if magic in {".png", ".jpg"} and len(data) <= COMPACT_INLINE_IMAGE_THRESHOLD_BYTES:
+        try:
+            with Image.open(io.BytesIO(data)) as header_img:
+                if max(header_img.size) <= COMPACT_INLINE_IMAGE_MAX_EDGE:
+                    return data, magic
+        except Exception:
+            return data, magic
 
     try:
         with Image.open(io.BytesIO(data)) as img:
             if getattr(img, "is_animated", False):
                 img.seek(0)
             frame = ImageOps.exif_transpose(img)
+            orig_size = frame.size
+            max_edge = max(orig_size)
+            resized = False
+            if max_edge > COMPACT_INLINE_IMAGE_MAX_EDGE:
+                scale = COMPACT_INLINE_IMAGE_MAX_EDGE / float(max_edge)
+                new_w = max(1, int(round(orig_size[0] * scale)))
+                new_h = max(1, int(round(orig_size[1] * scale)))
+                frame = frame.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                resized = True
+
+            has_transparency = False
+            rgba_frame = None
             if frame.mode in {"RGBA", "LA"} or (
                 frame.mode == "P" and "transparency" in frame.info
             ):
-                normalized = frame.convert("RGBA")
-            elif frame.mode in {"RGB", "L"}:
-                normalized = frame.copy()
-            else:
-                normalized = frame.convert("RGB")
+                rgba_frame = frame.convert("RGBA")
+                alpha_min, _ = rgba_frame.getchannel("A").getextrema()
+                has_transparency = alpha_min < 255
+
+            oversized = len(data) > COMPACT_INLINE_IMAGE_THRESHOLD_BYTES or resized
             out = io.BytesIO()
-            normalized.save(out, format="PNG", compress_level=6)
-            png_bytes = out.getvalue()
+            if has_transparency and rgba_frame is not None:
+                rgba_frame.save(out, format="PNG", compress_level=6, optimize=True)
+                out_bytes = out.getvalue()
+                out_ext = ".png"
+            elif not oversized:
+                lossless = frame if frame.mode in {"RGB", "L"} else frame.convert("RGB")
+                lossless.save(out, format="PNG", compress_level=6)
+                out_bytes = out.getvalue()
+                out_ext = ".png"
+            else:
+                rgb_frame = frame if frame.mode == "RGB" else frame.convert("RGB")
+                rgb_frame.save(
+                    out,
+                    format="JPEG",
+                    quality=COMPACT_INLINE_IMAGE_JPEG_QUALITY,
+                    optimize=True,
+                )
+                out_bytes = out.getvalue()
+                out_ext = ".jpg"
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise ValueError(
             f"{field_name} could not be decoded as a supported image ({orig_suffix}): {exc}"
         ) from exc
 
+    if magic in {".png", ".jpg"} and not resized and len(out_bytes) >= len(data):
+        return data, magic
+
     logging.info(
-        "flow.image_input.transcoded_to_png field=%s orig_ext=%s orig_bytes=%s png_bytes=%s",
+        "flow.image_input.compacted field=%s orig_ext=%s out_ext=%s orig_bytes=%s out_bytes=%s",
         field_name,
         magic or orig_suffix,
+        out_ext,
         len(data),
-        len(png_bytes),
+        len(out_bytes),
     )
-    return png_bytes, ".png"
+    return out_bytes, out_ext
+
+
+def _transcode_non_png_jpeg_to_png(
+    data: bytes,
+    orig_suffix: str,
+    *,
+    field_name: str,
+) -> tuple[bytes, str]:
+    return _normalize_flow_upload_image_bytes(data, orig_suffix, field_name=field_name)
+
+
+def _compact_inline_image_spec(
+    value: Any,
+    *,
+    field_name: str,
+    allow_ref_wrapper: bool = False,
+) -> Any:
+    """Validate and deterministically compact oversized inline Base64 images before Hub dispatch."""
+    payload, mime_type, is_remote = _extract_image_spec(
+        value, field_name=field_name, allow_ref_wrapper=allow_ref_wrapper
+    )
+    if is_remote:
+        return value
+    raw_bytes = base64.b64decode(payload, validate=True)
+    orig_ext = _extension_from_magic(raw_bytes) or _extension_from_mime(mime_type) or ".png"
+    out_bytes, out_ext = _normalize_flow_upload_image_bytes(
+        raw_bytes, orig_ext, field_name=field_name
+    )
+    if out_bytes is raw_bytes:
+        return value
+
+    out_mime = "image/png" if out_ext == ".png" else "image/jpeg"
+    out_b64 = base64.b64encode(out_bytes).decode("ascii")
+    if allow_ref_wrapper and isinstance(value, dict) and "image" in value:
+        wrapped = dict(value)
+        wrapped["image"] = {"bytesBase64Encoded": out_b64, "mimeType": out_mime}
+        return wrapped
+    if isinstance(value, dict):
+        if "inlineData" in value or "inline_data" in value:
+            key = "inlineData" if "inlineData" in value else "inline_data"
+            return {key: {"data": out_b64, "mimeType": out_mime}}
+        return {"bytesBase64Encoded": out_b64, "mimeType": out_mime}
+    return f"data:{out_mime};base64,{out_b64}"
 
 
 def decode_image_input(
@@ -592,19 +679,40 @@ def normalize_video_request(
     if explicit_mode == "t2v" and (first_frame is not None or last_frame is not None or ref_images):
         raise ValueError("t2v mode must not include image, lastFrame, or referenceImages")
 
+    already_compacted = bool(body.get("_cluster_dispatched"))
     if first_frame is not None:
         resolved_mode = "i2v"
-        validate_image_input(first_frame, field_name="image", allow_ref_wrapper=False)
+        if already_compacted:
+            validate_image_input(first_frame, field_name="image", allow_ref_wrapper=False)
+        else:
+            first_frame = _compact_inline_image_spec(
+                first_frame, field_name="image", allow_ref_wrapper=False
+            )
         if last_frame is not None:
-            validate_image_input(last_frame, field_name="lastFrame", allow_ref_wrapper=False)
+            if already_compacted:
+                validate_image_input(last_frame, field_name="lastFrame", allow_ref_wrapper=False)
+            else:
+                last_frame = _compact_inline_image_spec(
+                    last_frame, field_name="lastFrame", allow_ref_wrapper=False
+                )
     elif ref_images:
         resolved_mode = "r2v"
         if len(ref_images) > MAX_REFERENCE_IMAGES:
             raise ValueError(f"at most {MAX_REFERENCE_IMAGES} referenceImages are supported")
+        compacted_refs: list[Any] = []
         for idx, item in enumerate(ref_images):
-            validate_image_input(
-                item, field_name=f"referenceImages[{idx}]", allow_ref_wrapper=True
-            )
+            if already_compacted:
+                validate_image_input(
+                    item, field_name=f"referenceImages[{idx}]", allow_ref_wrapper=True
+                )
+                compacted_refs.append(item)
+            else:
+                compacted_refs.append(
+                    _compact_inline_image_spec(
+                        item, field_name=f"referenceImages[{idx}]", allow_ref_wrapper=True
+                    )
+                )
+        ref_images = compacted_refs
     else:
         resolved_mode = explicit_mode or "t2v"
 

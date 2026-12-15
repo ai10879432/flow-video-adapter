@@ -1047,7 +1047,7 @@ async def _upload_with_reconciliation(original: Any, self: Any, page: Any, proje
             dialogs, replies = [], []
             inspection_errors.append(type(inspection_error).__name__)
         if not replies and "no maseQ reply" in str(exc):
-            max_retries = 1 if "no upload request ever left the page" in str(exc) else 3
+            max_retries = 1
             for retry_idx in range(1, max_retries + 1):
                 logging.warning("flow.upload_retrying_transient_miss attempt=%s name=%s", retry_idx, name)
                 with contextlib.suppress(Exception):

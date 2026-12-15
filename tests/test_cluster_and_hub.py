@@ -779,3 +779,100 @@ def test_cloud_hub_cross_node_failover_succeeds_even_after_worker_finally_sets_e
     assert pdata["status"] in {"queued", "in_progress"}
     rec = coord.store.get_job(jid)
     assert rec is not None and rec.owner_node_id == "mac" and rec.reassigned_count == 1
+
+
+def test_cloud_hub_optimistic_spread_queue_cap_and_fingerprint_ambiguous_reconcile(tmp_path, monkeypatch):
+    import requests as _requests
+
+    hub_client, hub_app, transport, captured_jobs = _build_dual_node_cluster(tmp_path, monkeypatch)
+    coord = hub_app.extensions["flow_hub_coordinator"]
+    coord.refresh_all_nodes()
+
+    # 1. Burst submits without intermediate `refresh_all_nodes()` immediately spread across
+    #    both idle nodes via optimistic slot reservation, then hit per-profile queue cap (4 each = 8 total).
+    dispatched_nodes = []
+    for idx in range(8):
+        resp = hub_client.post(
+            "/v1/videos",
+            json={"model": "omni-1.2-flash", "prompt": f"Burst clip {idx}", "duration": 4},
+            headers={"Authorization": "Bearer sk-hub-master"},
+        )
+        assert resp.status_code == 202
+        dispatched_nodes.append(resp.get_json()["node_id"])
+
+    # First two burst jobs without any snapshot refresh must pick BOTH `mac` and `win`!
+    assert set(dispatched_nodes[:2]) == {"mac", "win"}
+    assert dispatched_nodes.count("mac") == 4
+    assert dispatched_nodes.count("win") == 4
+
+    # 9th burst job hits per-profile queue cap (4 per profile across 2 profiles) -> fast 503 instead of 60-min pileup!
+    capped_resp = hub_client.post(
+        "/v1/videos",
+        json={"model": "omni-1.2-flash", "prompt": "Overflow clip 9", "duration": 4},
+        headers={"Authorization": "Bearer sk-hub-master"},
+    )
+    assert capped_resp.status_code == 503
+    assert "queue capacity" in capped_resp.get_json()["error"]["message"]
+
+    # Complete one job on each node to free queue capacity, then refresh snapshots
+    for _w, j_obj in list(captured_jobs.values())[:2]:
+        j_obj.status = "done"
+        j_obj.progress = 100
+        _w.store.save(j_obj)
+    coord.refresh_all_nodes()
+    coord._timeout_reconcile_delays = (0.0,)
+
+    real_submit = transport.submit_job
+    real_poll = transport.poll_job
+    delayed_landed_jobs: set[str] = set()
+    fail_once = {"armed": True}
+
+    def flaky_submit(node, *, job_id, profile_id, normalized_request, disable_local_reassign=False):
+        res = real_submit(
+            node,
+            job_id=job_id,
+            profile_id=profile_id,
+            normalized_request=normalized_request,
+            disable_local_reassign=disable_local_reassign,
+        )
+        if fail_once["armed"]:
+            fail_once["armed"] = False
+            delayed_landed_jobs.add(job_id)
+            raise _requests.exceptions.ReadTimeout("simulated frp read timeout after payload landed")
+        return res
+
+    def delayed_poll(node, job_id):
+        # First immediate reconcile probe sees 404 (still buffered in frp); subsequent retry sees 200!
+        if job_id in delayed_landed_jobs:
+            delayed_landed_jobs.remove(job_id)
+            return 404, {}
+        return real_poll(node, job_id)
+
+    monkeypatch.setattr(transport, "submit_job", flaky_submit)
+    monkeypatch.setattr(transport, "poll_job", delayed_poll)
+
+    # Attempt 1 with X-Client-Request-ID #1 times out ambiguously -> 504
+    r_amb = hub_client.post(
+        "/v1/videos",
+        json={"model": "omni-1.2-flash", "prompt": "PlayVerse 9:16 showcase retry test", "duration": 6},
+        headers={
+            "Authorization": "Bearer sk-hub-master",
+            "X-Client-Request-ID": "sub2api-conn-attempt-1",
+        },
+    )
+    assert r_amb.status_code == 504
+
+    # Attempt 2 (downstream automatic retry on a brand-new TCP connection -> X-Client-Request-ID #2, no Idempotency-Key!)
+    # reconciles via content fingerprint (`fp:...`) to Attempt 1's landed job_id instead of creating a duplicate!
+    jobs_before_retry = len(captured_jobs)
+    r_retry = hub_client.post(
+        "/v1/videos",
+        json={"model": "omni-1.2-flash", "prompt": "PlayVerse 9:16 showcase retry test", "duration": 6},
+        headers={
+            "Authorization": "Bearer sk-hub-master",
+            "X-Client-Request-ID": "sub2api-conn-attempt-2",
+        },
+    )
+    assert r_retry.status_code == 202
+    assert len(captured_jobs) == jobs_before_retry  # Zero duplicate jobs created!
+

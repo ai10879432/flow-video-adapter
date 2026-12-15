@@ -145,6 +145,8 @@ import (
 )
 
 var flowDigitsPrefixRe = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)`)
+var flowHubSubmitHTTPClient = &http.Client{Timeout: 45 * time.Second}
+var flowHubStreamHTTPClient = &http.Client{Timeout: 300 * time.Second}
 
 func resolveFlowHubInternalTarget() (string, string) {
 	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("FLOW_HUB_BASE_URL")), "/")
@@ -382,8 +384,7 @@ func (h *OpenAIGatewayHandler) FlowGeminiVideoSubmit(c *gin.Context) {
 		writeFlowGoogleError(c, http.StatusBadGateway, "Failed to build upstream request", "UNAVAILABLE")
 		return
 	}
-	client := &http.Client{Timeout: 300 * time.Second}
-	resp, err := client.Do(upReq)
+	resp, err := flowHubSubmitHTTPClient.Do(upReq)
 	if err != nil {
 		writeFlowGoogleError(c, http.StatusBadGateway, "Flow Cloud Hub unreachable", "UNAVAILABLE")
 		return
@@ -563,8 +564,7 @@ func (h *OpenAIGatewayHandler) FlowGeminiFileDownload(c *gin.Context) {
 		writeFlowGoogleError(c, http.StatusBadGateway, "Failed to build upstream request", "UNAVAILABLE")
 		return
 	}
-	client := &http.Client{Timeout: 300 * time.Second}
-	resp, err := client.Do(upReq)
+	resp, err := flowHubStreamHTTPClient.Do(upReq)
 	if err != nil {
 		writeFlowGoogleError(c, http.StatusBadGateway, "Flow Cloud Hub unreachable", "UNAVAILABLE")
 		return
@@ -664,8 +664,7 @@ func (h *OpenAIGatewayHandler) FlowVideoRemix(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Failed to build upstream request")
 		return
 	}
-	client := &http.Client{Timeout: 300 * time.Second}
-	resp, err := client.Do(upReq)
+	resp, err := flowHubSubmitHTTPClient.Do(upReq)
 	if err != nil {
 		h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Flow Cloud Hub unreachable")
 		return
@@ -877,7 +876,70 @@ def apply_sub2api_cloud_patches(sub2api_dir: Path, base_patch_path: Path) -> dic
             1,
         )
 
+    # Respect client disconnect (HTTP 499) on Flow Gemini async video submit & MP4 stream
+    # instead of detached background execution creating orphaned zombie jobs.
+    old_detach_ctx = (
+        "\tupstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)\n"
+        "\tdefer releaseUpstreamCtx()"
+    )
+    new_detach_ctx = (
+        "\tupstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)\n"
+        "\tif account != nil && account.Platform == PlatformGemini && endpoint != GrokMediaEndpointVideoStatus {\n"
+        "\t\tupstreamCtx = ctx\n"
+        "\t}\n"
+        "\tdefer releaseUpstreamCtx()"
+    )
+    if old_detach_ctx in gm_text and "endpoint != GrokMediaEndpointVideoStatus" not in gm_text:
+        gm_text = gm_text.replace(old_detach_ctx, new_detach_ctx, 1)
+
     grok_media_go.write_text(gm_text, encoding="utf-8")
+
+    # 1a-bis. Prevent 10x redundant Sub2API account failover & schedule penalty loops
+    # against the single local Flow Cloud Hub (`127.0.0.1:18100`) in handler/grok_media.go.
+    handler_grok_media_go = sub2api_dir / "backend" / "internal" / "handler" / "grok_media.go"
+    if handler_grok_media_go.is_file():
+        hgm_txt = handler_grok_media_go.read_text(encoding="utf-8")
+        old_cap_block = (
+            "\tif mediaPlatform == service.PlatformGemini {\n"
+            '\t\trequiredCapability = ""\n'
+            "\t}"
+        )
+        new_cap_block = (
+            "\tif mediaPlatform == service.PlatformGemini {\n"
+            '\t\trequiredCapability = ""\n'
+            "\t\tmaxAccountSwitches = 1\n"
+            "\t}"
+        )
+        if old_cap_block in hgm_txt and "maxAccountSwitches = 1" not in hgm_txt:
+            hgm_txt = hgm_txt.replace(old_cap_block, new_cap_block, 1)
+
+        old_sched_pen = "\t\t\t\tif failoverErr.ShouldReportAccountScheduleFailure() {"
+        new_sched_pen = (
+            "\t\t\t\tif failoverErr.ShouldReportAccountScheduleFailure() && mediaPlatform != service.PlatformGemini {"
+        )
+        if old_sched_pen in hgm_txt:
+            hgm_txt = hgm_txt.replace(old_sched_pen, new_sched_pen, 1)
+
+        old_lookup_stop = (
+            "\t\t\t\tif endpoint.IsVideoLookupRequest() {\n"
+            "\t\t\t\t\th.handleFailoverExhausted(c, failoverErr, false)\n"
+            "\t\t\t\t\treturn\n"
+            "\t\t\t\t}"
+        )
+        new_lookup_stop = (
+            "\t\t\t\tif endpoint.IsVideoLookupRequest() {\n"
+            "\t\t\t\t\th.handleFailoverExhausted(c, failoverErr, false)\n"
+            "\t\t\t\t\treturn\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tif mediaPlatform == service.PlatformGemini && failoverErr.StatusCode != http.StatusUnauthorized {\n"
+            "\t\t\t\t\th.handleFailoverExhausted(c, failoverErr, false)\n"
+            "\t\t\t\t\treturn\n"
+            "\t\t\t\t}"
+        )
+        if old_lookup_stop in hgm_txt and "failoverErr.StatusCode != http.StatusUnauthorized" not in hgm_txt:
+            hgm_txt = hgm_txt.replace(old_lookup_stop, new_lookup_stop, 1)
+
+        handler_grok_media_go.write_text(hgm_txt, encoding="utf-8")
 
     # 1b. Enable ImagesGenerations & ImagesEdits in grok_upstream_url.go for PlatformGemini
     grok_url_go = sub2api_dir / "backend" / "internal" / "service" / "grok_upstream_url.go"

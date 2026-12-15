@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import hashlib
+import json
 import logging
 import mimetypes
 from pathlib import Path
@@ -14,6 +17,7 @@ import uuid
 
 from flask import Flask, Response, jsonify, request, send_file
 import requests
+from requests.adapters import HTTPAdapter
 
 from flow_adapter.api_docs import register_docs_routes
 from flow_adapter.gemini_image import (
@@ -117,6 +121,29 @@ class HubImageContentPolicyError(RuntimeError):
     """Raised when Flow refused an image prompt under its content safety policy (non-retryable)."""
 
 
+def _request_fingerprint(normalized_body: dict[str, Any]) -> str:
+    """Deterministic SHA-256 fingerprint of a normalized video generation request."""
+    h = hashlib.sha256()
+    core = {
+        "model": normalized_body.get("model"),
+        "prompt": normalized_body.get("prompt"),
+        "mode": normalized_body.get("mode"),
+        "aspect_ratio": normalized_body.get("aspect_ratio"),
+        "duration": normalized_body.get("duration"),
+        "resolution": normalized_body.get("resolution"),
+    }
+    h.update(json.dumps(core, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+    for key in ("image", "lastFrame", "reference_images"):
+        if key in normalized_body and normalized_body[key] is not None:
+            h.update(key.encode("utf-8"))
+            h.update(
+                json.dumps(normalized_body[key], sort_keys=True, ensure_ascii=False).encode(
+                    "utf-8"
+                )
+            )
+    return h.hexdigest()
+
+
 class HubNodeTransport:
     """HTTP transport from Cloud Hub to LAN Adapter nodes (over `frp` loopback tunnels)."""
 
@@ -126,7 +153,7 @@ class HubNodeTransport:
         *,
         connect_timeout: float = 5.0,
         req_timeout: float = 20.0,
-        submit_timeout: float = 180.0,
+        submit_timeout: float = 20.0,
         dl_timeout: float = 180.0,
     ) -> None:
         self.secret = secret
@@ -135,6 +162,9 @@ class HubNodeTransport:
         self.submit_timeout = submit_timeout
         self.dl_timeout = dl_timeout
         self._session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+        self._session.mount("http://", adapter)
+        self._session.mount("https://", adapter)
 
     def _headers(self) -> dict[str, str]:
         return {"X-Cluster-Secret": self.secret}
@@ -273,12 +303,16 @@ class FlowCloudCoordinator:
             dl_timeout=cfg.node_download_timeout_seconds,
         )
         self._lock = threading.RLock()
+        self._mirror_lock = threading.Lock()
         self._idem_lock = threading.Lock()
         self._inflight_idem: dict[str, threading.Event] = {}
         self._inflight_idem_results: dict[str, HubJobRecord | BaseException] = {}
         # Tracks `(node_id, job_id, profile_id, expires_at)` for requests that timed out ambiguously
         self._ambiguous_idem: dict[str, tuple[str, str, int, float]] = {}
-        self._timeout_reconcile_delays: tuple[float, ...] = (1.0, 3.0, 5.0)
+        self._timeout_reconcile_delays: tuple[float, ...] = (0.5, 1.5)
+        # Tracks monotonic timestamps of in-flight/recent dispatches per `(node_id, profile_id)`
+        # until the next post-dispatch `sync_node` snapshot incorporates them.
+        self._optimistic_dispatches: dict[tuple[str, int], list[float]] = {}
         self._nodes: dict[str, NodeRuntimeState] = {
             n.node_id: NodeRuntimeState(node_id=n.node_id) for n in cfg.nodes if n.enabled
         }
@@ -684,38 +718,107 @@ class FlowCloudCoordinator:
                 )
         return changed
 
-    def refresh_all_nodes(self) -> None:
-        for node in self.cfg.nodes:
-            if not node.enabled:
-                continue
-            switches = self._switches_for_node(node.node_id)
-            try:
-                snap = self.transport.sync_node(node, switches)
+    def _refresh_one_node(self, node: NodeTarget) -> None:
+        switches = self._switches_for_node(node.node_id)
+        sync_started = time.monotonic()
+        try:
+            snap = self.transport.sync_node(node, switches)
+            with self._lock:
+                st = self._nodes.setdefault(node.node_id, NodeRuntimeState(node_id=node.node_id))
+                st.online = True
+                st.last_sync_at = time.monotonic()
+                st.last_error = None
+                st.snapshot = snap
+                for slot_key in list(self._optimistic_dispatches.keys()):
+                    if slot_key[0] == node.node_id:
+                        kept = [
+                            ts
+                            for ts in self._optimistic_dispatches[slot_key]
+                            if ts >= sync_started and (st.last_sync_at - ts) < 30.0
+                        ]
+                        if kept:
+                            self._optimistic_dispatches[slot_key] = kept
+                        else:
+                            self._optimistic_dispatches.pop(slot_key, None)
+            with self._mirror_lock:
+                mirrored_change = self._mirror_node_state_to_sub2api(node.node_id, snap)
+            if mirrored_change:
+                updated_switches = self._switches_for_node(node.node_id)
+                snap2 = self.transport.sync_node(node, updated_switches)
                 with self._lock:
-                    st = self._nodes.setdefault(node.node_id, NodeRuntimeState(node_id=node.node_id))
-                    st.online = True
-                    st.last_sync_at = time.monotonic()
-                    st.last_error = None
-                    st.snapshot = snap
-                if self._mirror_node_state_to_sub2api(node.node_id, snap):
-                    updated_switches = self._switches_for_node(node.node_id)
-                    snap2 = self.transport.sync_node(node, updated_switches)
-                    with self._lock:
-                        st2 = self._nodes.setdefault(node.node_id, NodeRuntimeState(node_id=node.node_id))
-                        st2.last_sync_at = time.monotonic()
-                        st2.snapshot = snap2
-            except Exception as exc:
-                with self._lock:
-                    st = self._nodes.setdefault(node.node_id, NodeRuntimeState(node_id=node.node_id))
-                    st.online = False
-                    st.last_error = str(exc)[:240]
+                    st2 = self._nodes.setdefault(node.node_id, NodeRuntimeState(node_id=node.node_id))
+                    st2.last_sync_at = time.monotonic()
+                    st2.snapshot = snap2
+        except Exception as exc:
+            with self._lock:
+                st = self._nodes.setdefault(node.node_id, NodeRuntimeState(node_id=node.node_id))
+                st.online = False
+                st.last_error = str(exc)[:240]
 
-    def ensure_fresh_snapshots(self, max_age_s: float = 5.0) -> None:
+    def refresh_all_nodes(self) -> None:
+        enabled_nodes = [node for node in self.cfg.nodes if node.enabled]
+        if len(enabled_nodes) <= 1:
+            for node in enabled_nodes:
+                self._refresh_one_node(node)
+            return
+        with ThreadPoolExecutor(max_workers=len(enabled_nodes)) as pool:
+            futures = [pool.submit(self._refresh_one_node, node) for node in enabled_nodes]
+            for fut in futures:
+                fut.result()
+
+    def ensure_fresh_snapshots(self, max_age_s: float | None = None) -> None:
+        effective_max_age = (
+            max_age_s
+            if max_age_s is not None
+            else (12.0 if self._bg_started else 5.0)
+        )
         now = time.monotonic()
         with self._lock:
-            stale = any((now - st.last_sync_at) > max_age_s for st in self._nodes.values())
+            stale = any((now - st.last_sync_at) > effective_max_age for st in self._nodes.values())
         if stale:
             self.refresh_all_nodes()
+
+    def _reserve_optimistic_slot(self, node_id: str, profile_id: int) -> float:
+        ts = time.monotonic()
+        with self._lock:
+            bucket = self._optimistic_dispatches.setdefault((node_id, profile_id), [])
+            bucket.append(ts)
+        return ts
+
+    def _release_optimistic_slot(self, node_id: str, profile_id: int, ts: float) -> None:
+        with self._lock:
+            bucket = self._optimistic_dispatches.get((node_id, profile_id))
+            if not bucket:
+                return
+            try:
+                bucket.remove(ts)
+            except ValueError:
+                pass
+            if not bucket:
+                self._optimistic_dispatches.pop((node_id, profile_id), None)
+
+    def _has_capacity_capped_slots(self, *, exclude_nodes: set[str] | None = None) -> bool:
+        excluded = exclude_nodes or set()
+        nodes_by_id = self.cfg.node_map()
+        max_pending = max(1, int(getattr(self.cfg, "max_pending_jobs_per_profile", 4)))
+        now_mono = time.monotonic()
+        with self._lock:
+            for nid, st in self._nodes.items():
+                if nid in excluded or not st.online or not st.snapshot or nid not in nodes_by_id:
+                    continue
+                for prof in st.snapshot.get("profiles") or ():
+                    if not prof.get("schedulable") or not prof.get("project_id") or prof.get("dispatch_score_s") is None:
+                        continue
+                    pid = int(prof["profile_id"])
+                    opt_extra = sum(
+                        1
+                        for ts in self._optimistic_dispatches.get((nid, pid), ())
+                        if (now_mono - ts) < 30.0
+                    )
+                    base_pending = int(prof.get("pending_jobs") or (1 if prof.get("busy") else 0))
+                    if (base_pending + opt_extra) >= max_pending:
+                        return True
+        return False
 
     def select_candidates(
         self,
@@ -727,7 +830,9 @@ class FlowCloudCoordinator:
         self.ensure_fresh_snapshots()
         excluded = exclude_nodes or set()
         nodes_by_id = self.cfg.node_map()
+        max_pending = max(1, int(getattr(self.cfg, "max_pending_jobs_per_profile", 4)))
         candidates: list[tuple[float, int, int, NodeTarget, int]] = []
+        now_mono = time.monotonic()
 
         with self._lock:
             cursor = self._rr_cursor
@@ -742,9 +847,17 @@ class FlowCloudCoordinator:
                     score_raw = prof.get("dispatch_score_s")
                     if score_raw is None:
                         continue
-                    score = float(score_raw)
-                    busy_rank = 1 if prof.get("busy") else 0
                     pid = int(prof["profile_id"])
+                    opt_extra = sum(
+                        1
+                        for ts in self._optimistic_dispatches.get((nid, pid), ())
+                        if (now_mono - ts) < 30.0
+                    )
+                    base_pending = int(prof.get("pending_jobs") or (1 if prof.get("busy") else 0))
+                    if (base_pending + opt_extra) >= max_pending:
+                        continue
+                    score = float(score_raw) + (opt_extra * 95.0)
+                    busy_rank = 1 if (prof.get("busy") or opt_extra > 0) else 0
                     # Break ties cleanly via rotating cursor across nodes & profiles
                     tie = (idx + pid + cursor) % 997
                     # Slight preference (<1s tie window) for the Sub2API-selected account if equally idle
@@ -805,12 +918,15 @@ class FlowCloudCoordinator:
         preferred_account: RegisteredAccount | None = None,
         idempotency_key: str | None = None,
     ) -> HubJobRecord:
+        fp_amb_key = f"fp:{_request_fingerprint(normalized_body)}"
+        amb_lookup_keys = [k for k in (idempotency_key, fp_amb_key) if k]
         if idempotency_key:
             cached_rec = self.store.get_idempotent_job(idempotency_key)
             if cached_rec is not None:
                 log.info("hub.submit.idempotent_hit key=%s job_id=%s", idempotency_key, cached_rec.job_id)
                 return cached_rec
-            amb = self._ambiguous_idem.get(idempotency_key)
+        for amb_k in amb_lookup_keys:
+            amb = self._ambiguous_idem.get(amb_k)
             if amb is not None:
                 amb_node_id, amb_job_id, amb_pid, amb_exp = amb
                 if time.time() < amb_exp:
@@ -824,21 +940,27 @@ class FlowCloudCoordinator:
                             delays=(0.0,),
                         )
                         if reconciled is not None:
-                            self._ambiguous_idem.pop(idempotency_key, None)
-                            self.store.save_idempotent_job(idempotency_key, reconciled.job_id)
+                            for k in amb_lookup_keys:
+                                self._ambiguous_idem.pop(k, None)
+                            if idempotency_key:
+                                self.store.save_idempotent_job(idempotency_key, reconciled.job_id)
                             return reconciled
                     raise AmbiguousSubmitTimeoutError(
-                        f"Previous attempt for request {idempotency_key} timed out ambiguously on node "
+                        f"Previous attempt for request {amb_k} timed out ambiguously on node "
                         f"{amb_node_id} (job_id={amb_job_id}); suppressing duplicate failover dispatch"
                     )
-                self._ambiguous_idem.pop(idempotency_key, None)
+                self._ambiguous_idem.pop(amb_k, None)
 
         ranked = self.select_candidates(preferred_account=preferred_account)
         if not ranked:
-            # Force one immediate refresh in case nodes just came online
+            # Force one immediate refresh in case nodes just came online or freed queue slots
             self.refresh_all_nodes()
             ranked = self.select_candidates(preferred_account=preferred_account)
         if not ranked:
+            if self._has_capacity_capped_slots():
+                raise LookupError(
+                    "All online Flow browser profiles are currently at queue capacity; please retry shortly"
+                )
             raise LookupError("No schedulable Flow browser profiles available across cluster nodes")
 
         last_exc: Exception | None = None
@@ -846,8 +968,11 @@ class FlowCloudCoordinator:
         for node_target, profile_id, _score in ranked:
             if node_target.node_id in tried_nodes:
                 continue
+            if len(tried_nodes) >= 2:
+                break
             tried_nodes.add(node_target.node_id)
             job_id = f"flow-{node_target.node_id}-{uuid.uuid4().hex}"
+            opt_ts = self._reserve_optimistic_slot(node_target.node_id, profile_id)
             try:
                 resp = self.transport.submit_job(
                     node_target,
@@ -856,6 +981,9 @@ class FlowCloudCoordinator:
                     normalized_request=normalized_body,
                 )
                 actual_profile = int(resp.get("profile_id", profile_id))
+                if actual_profile != profile_id:
+                    self._release_optimistic_slot(node_target.node_id, profile_id, opt_ts)
+                    self._reserve_optimistic_slot(node_target.node_id, actual_profile)
                 rec = self.store.create_job(
                     job_id=job_id,
                     owner_node_id=node_target.node_id,
@@ -887,17 +1015,19 @@ class FlowCloudCoordinator:
                         if idempotency_key:
                             self.store.save_idempotent_job(idempotency_key, reconciled.job_id)
                         return reconciled
-                    if idempotency_key:
-                        self._ambiguous_idem[idempotency_key] = (
+                    exp_at = time.time() + 900.0
+                    for amb_k in amb_lookup_keys:
+                        self._ambiguous_idem[amb_k] = (
                             node_target.node_id,
                             job_id,
                             profile_id,
-                            time.time() + 900.0,
+                            exp_at,
                         )
                     raise AmbiguousSubmitTimeoutError(
                         f"Node {node_target.node_id} timed out after receiving submit stream "
                         f"(job_id={job_id}); aborted cross-node retry to prevent duplicate billing: {exc}"
                     ) from exc
+                self._release_optimistic_slot(node_target.node_id, profile_id, opt_ts)
                 continue
 
         raise RuntimeError(f"All candidate cluster nodes failed dispatch: {last_exc}")

@@ -2121,7 +2121,7 @@ class FlowWorker:
                     reassign_to = self._reassignment_target(
                         job,
                         account,
-                        max_reassignments=2 if confirmed_unsent_submit else 1,
+                        max_reassignments=1,
                     )
                 elif category == "quota_exhausted":
                     snapshot = self.quota.exhausted(account.profile_id, account.quota_total)
@@ -2139,7 +2139,7 @@ class FlowWorker:
                     reassign_to = self._reassignment_target(
                         job,
                         account,
-                        max_reassignments=2 if confirmed_unsent_submit else 1,
+                        max_reassignments=1,
                     )
                 elif category == "model_quota_reached":
                     req_model = str(job.request.get("model") or "video")
@@ -2147,7 +2147,7 @@ class FlowWorker:
                     reassign_to = self._reassignment_target(
                         job,
                         account,
-                        max_reassignments=2 if confirmed_unsent_submit else 1,
+                        max_reassignments=1,
                     )
                 elif category in {"network_error", "upload_error", "ui_drift"}:
                     if category in {"network_error", "ui_drift"}:
@@ -2169,7 +2169,7 @@ class FlowWorker:
                     reassign_to = self._reassignment_target(
                         job,
                         account,
-                        max_reassignments=2 if confirmed_unsent_submit else 1,
+                        max_reassignments=1,
                     )
             if reassign_to is not None and not job.request.get("_disable_local_reassign"):
                 self._reassign_rejected_job(job, account, reassign_to, exc, reason=category)

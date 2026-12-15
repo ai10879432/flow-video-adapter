@@ -600,3 +600,67 @@ def test_webp_gif_bmp_inputs_auto_transcode_to_deterministic_png(tmp_path: Path)
     assert p_png.suffix == ".png" and p_png.read_bytes() == PNG_BYTES
     assert p_jpg.suffix == ".jpg" and p_jpg.read_bytes() == JPEG_BYTES
 
+
+def test_oversized_opaque_png_compacts_to_jpeg_while_transparent_png_preserves_alpha(tmp_path: Path):
+    import io
+    import os
+    from PIL import Image
+    from flow_adapter.gemini_video import decode_image_input, normalize_video_request
+
+    # 1. Build a ~1.3 MB opaque RGB PNG (2400x1600 high-entropy raster)
+    raw_rgb = os.urandom(2400 * 1600 * 3)
+    opaque_img = Image.frombytes("RGB", (2400, 1600), raw_rgb)
+    buf_opaque = io.BytesIO()
+    opaque_img.save(buf_opaque, format="PNG", compress_level=1)
+    opaque_png_bytes = buf_opaque.getvalue()
+    assert len(opaque_png_bytes) > 1_200_000
+    opaque_b64 = base64.b64encode(opaque_png_bytes).decode("ascii")
+
+    norm = normalize_video_request(
+        {
+            "model": "omni-1.2-flash",
+            "prompt": "Animate mobile showcase",
+            "image": f"data:image/png;base64,{opaque_b64}",
+            "duration": 6,
+        }
+    )
+    compacted_spec = norm["image"]
+    assert isinstance(compacted_spec, str) and compacted_spec.startswith("data:image/jpeg;base64,")
+    compacted_bytes = base64.b64decode(compacted_spec.split(",", 1)[1])
+    assert len(compacted_bytes) < len(opaque_png_bytes) * 0.45
+
+    decoded_path = decode_image_input(compacted_spec, tmp_path / "compacted-frame", field_name="image")
+    assert decoded_path.suffix == ".jpg"
+    with Image.open(decoded_path) as out_im:
+        assert out_im.format == "JPEG"
+        assert max(out_im.size) == 1920
+
+    # 2. Genuine transparent RGBA PNG > 350 KB stays PNG with alpha channel preserved
+    raw_rgba = bytearray(os.urandom(1200 * 900 * 4))
+    raw_rgba[3] = 64  # genuine translucent pixel
+    trans_img = Image.frombytes("RGBA", (1200, 900), bytes(raw_rgba))
+    buf_trans = io.BytesIO()
+    trans_img.save(buf_trans, format="PNG", compress_level=1)
+    trans_bytes = buf_trans.getvalue()
+    assert len(trans_bytes) > 360_000
+
+    norm_ref = normalize_video_request(
+        {
+            "model": "omni-1.2-flash",
+            "prompt": "Overlay transparent logo",
+            "reference_images": [
+                {
+                    "image": {
+                        "bytesBase64Encoded": base64.b64encode(trans_bytes).decode("ascii"),
+                        "mimeType": "image/png",
+                    },
+                    "referenceType": "asset",
+                }
+            ],
+        }
+    )
+    ref0 = norm_ref["reference_images"][0]
+    assert ref0["referenceType"] == "asset"
+    assert ref0["image"]["mimeType"] == "image/png"
+
+

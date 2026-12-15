@@ -306,3 +306,43 @@ def test_mention_by_name_falls_back_to_full_name_on_suffix_collision(monkeypatch
 
     asyncio.run(module._mention_by_name_resilient(None, ComposerSelf(), Page(), full_name, expect_chips=1))
     assert search_queries == ["abafa192", full_name]
+
+
+def test_upload_no_maseq_reply_retries_at_most_once(monkeypatch):
+    from pathlib import Path
+    from gflow_cli.errors import MediaUploadRejectedError
+
+    calls = []
+
+    class Page:
+        async def evaluate(self, *args):
+            return []
+
+        def locator(self, selector):
+            return self
+
+        async def all_text_contents(self):
+            return []
+
+    async def no_wait(*args, **kwargs):
+        pass
+
+    async def no_eval(*args, **kwargs):
+        return []
+
+    async def original(self, page, pid, path):
+        calls.append(path)
+        module._UPLOAD_ATTEMPT.get()["display_name"] = f"attempt-{len(calls)}.jpg"
+        raise MediaUploadRejectedError(detail="migrated host: no maseQ reply within 120s")
+
+    monkeypatch.setattr(module, "_wait_jitter", no_wait)
+    monkeypatch.setattr(module, "main_world_evaluate", no_eval)
+    monkeypatch.setattr(module, "_committed_upload_from_grid", lambda page, name: asyncio.sleep(0, result=None))
+    monkeypatch.setattr(module.page_guard, "dismiss_popups", no_wait)
+
+    with pytest.raises(module.UploadDiagnosticError):
+        asyncio.run(module._upload_with_reconciliation(original, None, Page(), "proj-1", Path("big.jpg")))
+
+    # Strictly 1 initial attempt + 1 retry = 2 calls max (down from 4 calls / 8 minutes)
+    assert len(calls) == 2
+

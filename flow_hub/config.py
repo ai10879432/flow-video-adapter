@@ -44,8 +44,9 @@ class HubConfig:
     node_poll_interval_seconds: float = 3.0
     node_connect_timeout_seconds: float = 5.0
     node_request_timeout_seconds: float = 20.0
-    node_submit_timeout_seconds: float = 180.0
+    node_submit_timeout_seconds: float = 20.0
     node_download_timeout_seconds: float = 180.0
+    max_pending_jobs_per_profile: int = 4
     enable_cross_node_failover: bool = True
     sub2api_base_url: str = ""
     sub2api_env_path: Path | None = None
@@ -122,10 +123,13 @@ def load_hub_config(path: Path | None = None) -> HubConfig:
         ),
         node_request_timeout_seconds=max(3.0, float(raw.get("node_request_timeout_seconds", 20.0))),
         node_submit_timeout_seconds=max(
-            30.0, float(raw.get("node_submit_timeout_seconds", 180.0))
+            5.0, float(raw.get("node_submit_timeout_seconds", 20.0))
         ),
         node_download_timeout_seconds=max(
             15.0, float(raw.get("node_download_timeout_seconds", 180.0))
+        ),
+        max_pending_jobs_per_profile=max(
+            1, int(raw.get("max_pending_jobs_per_profile", 4))
         ),
         enable_cross_node_failover=bool(raw.get("enable_cross_node_failover", True)),
         sub2api_base_url=str(
